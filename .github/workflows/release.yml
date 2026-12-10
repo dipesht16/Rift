@@ -25,9 +25,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode release keystore (if configured)
-        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > app/release.jks
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > app/release.jks
+          fi
 
       - name: Build release APKs
         run: ./gradlew :app:assembleRelease --no-daemon
@@ -45,10 +48,10 @@ jobs:
               sha256sum "$dest" | awk '{print $1}'
             fi
           }
-          ARM64_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-arm64-v8a-release.apk" "Depth-${TAG}-arm64-v8a.apk")
-          ARMV7_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-armeabi-v7a-release.apk" "Depth-${TAG}-armeabi-v7a.apk")
-          X86_64_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-x86_64-release.apk" "Depth-${TAG}-x86_64.apk")
-          UNIV_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-universal-release.apk" "Depth-${TAG}-universal.apk")
+          ARM64_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-arm64-v8a-release.apk" "Rift-${TAG}-arm64-v8a.apk")
+          ARMV7_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-armeabi-v7a-release.apk" "Rift-${TAG}-armeabi-v7a.apk")
+          X86_64_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-x86_64-release.apk" "Rift-${TAG}-x86_64.apk")
+          UNIV_SHA=$(copy_and_hash "app/build/outputs/apk/release/app-universal-release.apk" "Rift-${TAG}-universal.apk")
           echo "arm64_sha=$ARM64_SHA" >> "$GITHUB_OUTPUT"
           echo "armv7_sha=$ARMV7_SHA" >> "$GITHUB_OUTPUT"
           echo "x86_64_sha=$X86_64_SHA" >> "$GITHUB_OUTPUT"
@@ -61,35 +64,35 @@ jobs:
           generate_release_notes: true
 
       - name: Update version.json on main
+        env:
+          ARM64_SHA: ${{ steps.apks.outputs.arm64_sha }}
+          ARMV7_SHA: ${{ steps.apks.outputs.armv7_sha }}
+          X86_64_SHA: ${{ steps.apks.outputs.x86_64_sha }}
+          UNIV_SHA: ${{ steps.apks.outputs.univ_sha }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           VERSION_NAME="${TAG#v}"
           VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K\d+' app/build.gradle.kts | head -n1)
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
-          cat > version.json <<EOF
-          {
-            "versionCode": ${VERSION_CODE},
-            "versionName": "${VERSION_NAME}",
-            "apkUrl": "${BASE}/Depth-${TAG}-universal.apk",
-            "sha256": "${{ steps.apks.outputs.univ_sha }}",
-            "apks": {
-              "arm64-v8a": {
-                "url": "${BASE}/Depth-${TAG}-arm64-v8a.apk",
-                "sha256": "${{ steps.apks.outputs.arm64_sha }}"
+          python3 - <<PY
+          import json
+          data = {
+              "versionCode": int("${VERSION_CODE}"),
+              "versionName": "${VERSION_NAME}",
+              "apkUrl": "${BASE}/Rift-${TAG}-universal.apk",
+              "sha256": "${UNIV_SHA}",
+              "apks": {
+                  "arm64-v8a": {"url": "${BASE}/Rift-${TAG}-arm64-v8a.apk", "sha256": "${ARM64_SHA}"},
+                  "armeabi-v7a": {"url": "${BASE}/Rift-${TAG}-armeabi-v7a.apk", "sha256": "${ARMV7_SHA}"},
+                  "x86_64": {"url": "${BASE}/Rift-${TAG}-x86_64.apk", "sha256": "${X86_64_SHA}"}
               },
-              "armeabi-v7a": {
-                "url": "${BASE}/Depth-${TAG}-armeabi-v7a.apk",
-                "sha256": "${{ steps.apks.outputs.armv7_sha }}"
-              },
-              "x86_64": {
-                "url": "${BASE}/Depth-${TAG}-x86_64.apk",
-                "sha256": "${{ steps.apks.outputs.x86_64_sha }}"
-              }
-            },
-            "changelog": "Release ${TAG}",
-            "forceUpdate": false
+              "changelog": "Release ${TAG}",
+              "forceUpdate": False
           }
-          EOF
+          with open("version.json", "w") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PY
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git fetch origin main
