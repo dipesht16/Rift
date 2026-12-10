@@ -1,4 +1,4 @@
-# Depth Wallpaper (DepthX)
+# Rift Walls (Rift)
 
 A native Android application built with **Kotlin** and **Jetpack Compose** that lets you create iOS-style depth-effect lock screen and home screen wallpapers — placing a customizable clock behind the foreground subject of any photo.
 
@@ -8,7 +8,7 @@ A native Android application built with **Kotlin** and **Jetpack Compose** that 
 - **Live Wallpaper Engine**: Native Android `WallpaperService` ([`DepthWallpaperService`](app/src/main/java/com/yourcompany/depthx/service/DepthWallpaperService.kt)) rendering layered Background → Clock → Foreground Cutout → Date HUD, synced to minute/second boundaries and midnight date rollovers.
 - **Studio Editor** (6 customization tabs):
   - **Basics**: Clock font size, horizontal position, and vertical position.
-  - **Typography**: 14 font families (bundled `New York` and `SF Pro` `.otf` fonts plus `Roboto`, `Outfit`, `Inter`, `Lilita One`, `Rubik`) and color swatches.
+  - **Typography**: Open-source Google Fonts (`Inter`, `Plus Jakarta Sans`, `Playfair Display`, `JetBrains Mono`, `Bebas Neue`, `Outfit`, `Roboto`, etc.) plus bundled open display/tall fonts and color swatches.
   - **Effects**: Text opacity, drop shadow, edge stroke, and filled stroke.
   - **Transform**: Rotation, vertical stretch, and 2D skews (`horizontalSkew`, `verticalSkew`, `bottomSkewH`, `leftSkew`).
   - **Date & Date Settings**: Toggleable date HUD with position, size, color swatches, date formats, All Caps, and Bold options.
@@ -28,8 +28,8 @@ A native Android application built with **Kotlin** and **Jetpack Compose** that 
 
 ```text
 ├── app/src/main/
-│   ├── assets/fonts/          # Bundled New York & SF Pro .otf fonts
-│   ├── java/com/yourcompany/depthx/
+│   ├── assets/fonts/          # Bundled open-source display & tall fonts
+│   ├── java/com/dipesht16/riftwalls/
 │   │   ├── data/              # Models, FileManager, ProjectRepository, SegmentationService
 │   │   ├── service/           # DepthWallpaperService & BitmapLoader
 │   │   ├── ui/                # Theme, FontHelper, Components, and Compose Screens
@@ -49,3 +49,10 @@ A native Android application built with **Kotlin** and **Jetpack Compose** that 
    ./gradlew :app:assembleDebug
    ```
 3. Install and run on an Android device or emulator (Android 8.0 / API 26+).
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for details.
+
+### Google Play Services / ML Kit Linking Exception
+As an additional permission under Section 7 of the GNU GPL version 3, you are granted permission to link and distribute this Program with **Google Play Services / Google ML Kit** (`com.google.android.gms:play-services-mlkit-subject-segmentation`), provided that all other components of the Program remain licensed under the GNU GPL v3.0.
