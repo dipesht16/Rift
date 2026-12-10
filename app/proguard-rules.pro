@@ -1,2 +1,2 @@
 # ProGuard rules for DepthX
--keep class com.yourcompany.depthx.data.model.** { *; }
+-keep class com.dipesht16.riftwalls.data.model.** { *; }
