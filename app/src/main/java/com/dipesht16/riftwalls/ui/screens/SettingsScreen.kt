@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import com.dipesht16.riftwalls.BuildConfig
 import com.dipesht16.riftwalls.data.model.AppSettings
 import com.dipesht16.riftwalls.data.service.FileManager
 import androidx.compose.runtime.CompositionLocalProvider
@@ -181,8 +182,7 @@ fun SettingsScreen(
             )
 
             SectionTitle("About")
-            SettingsInfoCard("Version", "1.0.0")
-            SettingsInfoCard("Package", context.packageName)
+            SettingsInfoCard("Version", BuildConfig.VERSION_NAME)
 
             Spacer(modifier = Modifier.height(40.dp))
                     }

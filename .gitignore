@@ -11,6 +11,8 @@ build/
 # Local configuration (SDK paths, signing, etc.)
 local.properties
 **/local.properties
+*.jks
+*.keystore
 
 # Android Studio / IntelliJ IDEA
 .idea/
