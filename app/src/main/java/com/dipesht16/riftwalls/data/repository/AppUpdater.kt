@@ -36,7 +36,7 @@ data class AppUpdateInfo(
 
 object AppUpdater {
     const val VERSION_JSON_URL =
-        "https://raw.githubusercontent.com/dipesht16/Depth/main/version.json"
+        "https://raw.githubusercontent.com/dipesht16/Rift/main/version.json"
 
     private val json = Json {
         ignoreUnknownKeys = true

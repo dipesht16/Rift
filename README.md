@@ -1,58 +1,108 @@
-# Rift Walls (Rift)
+<div align="center">
 
-A native Android application built with **Kotlin** and **Jetpack Compose** that lets you create iOS-style depth-effect lock screen and home screen wallpapers — placing a customizable clock behind the foreground subject of any photo.
+<br/>
 
-## Features
+<!-- Add your app icon image as Logo.png in the repo root -->
+<!-- <img src="Logo.png" alt="Rift Walls app icon" width="180" /> -->
 
-- **AI Subject Segmentation**: Automatically isolates the foreground subject from any selected photo using **Google ML Kit Subject Segmentation** (`play-services-mlkit-subject-segmentation`).
-- **Live Wallpaper Engine**: Native Android `WallpaperService` ([`DepthWallpaperService`](app/src/main/java/com/yourcompany/depthx/service/DepthWallpaperService.kt)) rendering layered Background → Clock → Foreground Cutout → Date HUD, synced to minute/second boundaries and midnight date rollovers.
-- **Studio Editor** (6 customization tabs):
-  - **Basics**: Clock font size, horizontal position, and vertical position.
-  - **Typography**: Open-source Google Fonts (`Inter`, `Plus Jakarta Sans`, `Playfair Display`, `JetBrains Mono`, `Bebas Neue`, `Outfit`, `Roboto`, etc.) plus bundled open display/tall fonts and color swatches.
-  - **Effects**: Text opacity, drop shadow, edge stroke, and filled stroke.
-  - **Transform**: Rotation, vertical stretch, and 2D skews (`horizontalSkew`, `verticalSkew`, `bottomSkewH`, `leftSkew`).
-  - **Date & Date Settings**: Toggleable date HUD with position, size, color swatches, date formats, All Caps, and Bold options.
-- **Manual Mask Refinement Editor**: Paint with Brush or Eraser, pinch-to-zoom/pan (`1x–6x`), Undo/Redo/Reset, and export a full-resolution transparent PNG cutout (`PorterDuff.Mode.SRC_IN`).
-- **Project Management**: Save, edit, duplicate, delete, sort (`Recent` / `Name`), and mark wallpapers as active, with rendered preview thumbnails.
-- **Fullscreen Preview & Settings**: Borderless fullscreen preview, 3×3 alignment grid overlay toggle, performance presets, and cache management.
+# Rift
 
-## Tech Stack
+### Depth-Effect Live Wallpaper & Clock Studio for Android
 
-- **Language**: Kotlin `2.1.0`
-- **UI**: Jetpack Compose (Material 3, Compose BOM `2025.02.00`), Navigation Compose
-- **ML / Imaging**: Google ML Kit Subject Segmentation (`16.0.0-beta1`), Coil (`2.7.0`)
-- **Persistence**: Kotlinx Serialization JSON (`projects.json`) & `SharedPreferences`
-- **Build System**: Gradle `9.4.1`, Android Gradle Plugin `8.13.0` (`minSdk = 26`, `targetSdk = 35`, `compileSdk = 35`)
+<br/>
 
-## Project Structure
+[![Latest release](https://img.shields.io/github/v/release/dipesht16/Rift?style=for-the-badge&labelColor=0d1117)](https://github.com/dipesht16/Rift/releases)
+[![License](https://img.shields.io/github/license/dipesht16/Rift?style=for-the-badge&labelColor=0d1117)](https://github.com/dipesht16/Rift/blob/main/LICENSE)
+[![Platform](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?style=for-the-badge&logo=android&logoColor=white&labelColor=0d1117)](#download)
+[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white&labelColor=0d1117)](#tech-stack)
 
-```text
-├── app/src/main/
-│   ├── assets/fonts/          # Bundled open-source display & tall fonts
-│   ├── java/com/dipesht16/riftwalls/
-│   │   ├── data/              # Models, FileManager, ProjectRepository, SegmentationService
-│   │   ├── service/           # DepthWallpaperService & BitmapLoader
-│   │   ├── ui/                # Theme, FontHelper, Components, and Compose Screens
-│   │   └── MainActivity.kt    # Navigation Compose host
-│   └── res/                   # Icons, wallpaper XML, strings, styles
-├── gradle/                    # Gradle wrapper & version catalog (libs.versions.toml)
-├── build.gradle.kts
-├── gradle.properties
-└── settings.gradle.kts
+<br/>
+
+[**Download**](#download) · [**Features**](#features) · [**Tech Stack**](#tech-stack) · [**Build**](#build) · [**License**](#license)
+
+</div>
+
+---
+
+<div align="center">
+
+<!-- Add your banner/screenshots image as Banner.png in the repo root -->
+<!-- <img src="Banner.png" alt="Rift Walls banner" width="100%" /> -->
+
+<h1><a id="features"></a>Features</h1>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+
+#### Depth & Live Wallpaper Engine
+- **AI Subject Segmentation** — automatically isolates foreground subjects using Google ML Kit (`play-services-mlkit-subject-segmentation`) so the clock sits cleanly behind the subject.
+- **Native `WallpaperService`** — layered Background → Clock → Foreground Cutout → Date HUD rendering in `DepthWallpaperService`, synced to minute boundaries and midnight rollovers.
+- **Manual Mask Editor** — refine cutouts with Brush & Eraser tools, `1x–6x` pinch-to-zoom/pan, Undo/Redo/Reset, and full-resolution PNG export.
+- **Zero-Idle-Drain Rendering** — pauses rendering when the screen is off and redraws immediately on wake.
+
+#### Explore & Catalog
+- **Explore, Collection & Favorites** — browse curated depth wallpapers grouped by category, save favorites, and preview them in a Liquid Glass bottom sheet before applying directly to your Lock/Home screen.
+- **Offline Preview Caching** — caches remote wallpaper assets locally with shimmering Liquid Glass skeleton loading.
+
+    </td>
+    <td width="50%" valign="top">
+
+#### Studio Editor & Typography
+- **6 Customization Tabs** — Basics, Typography, Effects, Transform, Date, and Date Style with real-time `WallpaperPreview`.
+- **Open-Source Typography** — 24 Google Fonts (`Inter`, `Plus Jakarta Sans`, `Playfair Display`, `JetBrains Mono`, `Bebas Neue`, `Oswald`, etc.) plus bundled display & tall fonts.
+- **Liquid Glass & AGSL Shaders** — Android 13+ AGSL optical glass clock refraction, shadow, stroke, edge glow, atmospheric depth, rotation, stretch, and 2D skews.
+- **Date HUD** — customizable date format, size, position, color, All Caps, Bold, and Liquid Glass toggle.
+
+#### Experience & Updates
+- **Liquid Glass UI** — frosted floating navigation bar with hold-glide gesture, scroll-to-top collapse, and 5 customizable app themes.
+- **In-App Self-Updater** — checks `version.json`, selects the best ABI APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`, or `universal`), verifies SHA-256 checksums, and updates in-place without losing user data.
+
+    </td>
+  </tr>
+</table>
+
+</div>
+
+---
+
+<div align="center">
+
+<h1><a id="download"></a>Download</h1>
+
+<a href="https://github.com/dipesht16/Rift/releases" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/supported/android/cozy.svg" alt="Download for Android" height="55"/></a>
+
+Grab the latest signed APK for your device architecture (`arm64-v8a`, `armeabi-v7a`, `x86_64`, or `universal`) from the [Releases](https://github.com/dipesht16/Rift/releases) page. Sideloading requires enabling **"Install unknown apps"** for your browser or installer.
+
+</div>
+
+---
+
+## <a id="tech-stack"></a>Tech Stack
+
+- **Language & UI**: Kotlin, Jetpack Compose (Material 3, Navigation Compose)
+- **Graphics & Motion**: Android 13+ AGSL Liquid Glass Shaders, Lottie Compose (`6.6.6`)
+- **ML & Imaging**: Google ML Kit Subject Segmentation (`16.0.0-beta1`), Coil (`2.7.0`)
+- **Serialization & Build**: Kotlinx Serialization JSON, Gradle (`minSdk = 26`, `targetSdk = 35`)
+
+---
+
+## <a id="build"></a>Build from Source
+
+```bash
+git clone https://github.com/dipesht16/Rift.git
+cd Rift
+./gradlew :app:assembleDebug
 ```
 
-## Build & Run
+---
 
-1. Open this repository root in **Android Studio** (or build via CLI).
-2. Build the debug APK:
-   ```bash
-   ./gradlew :app:assembleDebug
-   ```
-3. Install and run on an Android device or emulator (Android 8.0 / API 26+).
+<div align="center">
 
-## License
+<h1><a id="license"></a>License</h1>
 
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for details.
 
-### Google Play Services / ML Kit Linking Exception
-As an additional permission under Section 7 of the GNU GPL version 3, you are granted permission to link and distribute this Program with **Google Play Services / Google ML Kit** (`com.google.android.gms:play-services-mlkit-subject-segmentation`), provided that all other components of the Program remain licensed under the GNU GPL v3.0.
+**Google Play Services / ML Kit Linking Exception:** As an additional permission under Section 7 of the GNU GPL version 3, you are granted permission to link and distribute this Program with Google Play Services / Google ML Kit (`com.google.android.gms:play-services-mlkit-subject-segmentation`), provided that all other components of the Program remain licensed under the GNU GPL v3.0.
+
+</div>
