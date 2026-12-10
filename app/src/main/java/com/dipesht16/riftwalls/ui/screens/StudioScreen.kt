@@ -1246,10 +1246,16 @@ private fun EffectsTabContent(
                         config.copy(
                             liquidGlassClockEnabled = true,
                             edgeStrokeEnabled = true,
-                            atmosphericDepthEnabled = true
+                            atmosphericDepthEnabled = true,
+                            atmosphericLuma = 1.2f
+                        )
+                    } else if (enabled) {
+                        config.copy(
+                            liquidGlassClockEnabled = true,
+                            atmosphericLuma = 1.2f
                         )
                     } else {
-                        config.copy(liquidGlassClockEnabled = enabled)
+                        config.copy(liquidGlassClockEnabled = false)
                     }
                 )
             }
@@ -1380,7 +1386,7 @@ private fun EffectsTabContent(
                 max = 4f,
                 isEnabled = isEnabled,
                 onValueChange = { onConfigChanged(config.copy(atmosphericLuma = it)) },
-                onReset = { onConfigChanged(config.copy(atmosphericLuma = 2.0f)) }
+                onReset = { onConfigChanged(config.copy(atmosphericLuma = 1.2f)) }
             )
         }
 

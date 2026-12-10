@@ -34,7 +34,7 @@ data class WallpaperConfig(
     val edgeLuma: Float = 2.5f,
     val atmosphericOpacity: Float = 1.0f,
     val atmosphericAmount: Float = 1.0f,
-    val atmosphericLuma: Float = 2.0f,
+    val atmosphericLuma: Float = 1.2f,
     val depthMode: String = "Standard",
 
     // Transform
@@ -140,7 +140,7 @@ data class WallpaperConfig(
                 edgeLuma = prefs.getFloat("edgeLuma", 2.5f),
                 atmosphericOpacity = prefs.getFloat("atmosphericOpacity", 1.0f),
                 atmosphericAmount = prefs.getFloat("atmosphericAmount", 1.0f),
-                atmosphericLuma = prefs.getFloat("atmosphericLuma", 2.0f),
+                atmosphericLuma = prefs.getFloat("atmosphericLuma", 1.2f),
                 rotation = prefs.getFloat("rotation", 0.0f),
                 stretch = prefs.getFloat("stretch", 1.0f),
                 horizontalSkew = prefs.getFloat("horizontalSkew", 0.0f),

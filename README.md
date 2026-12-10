@@ -2,8 +2,7 @@
 
 <br/>
 
-<!-- Add your app icon image as Logo.png in the repo root -->
-<!-- <img src="Logo.png" alt="Rift Walls app icon" width="180" /> -->
+<img src="Logo.png" alt="Rift app icon" width="180" />
 
 # Rift
 

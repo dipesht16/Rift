@@ -551,22 +551,15 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Layers,
-                            contentDescription = null,
-                            tint = AppColors.AccentGold,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Rift Walls",
-                            color = AppColors.TextPrimary,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.3.sp
-                        )
-                    }
+                    val headerFont = remember { FontHelper.getComposeFontFamily(context, "Syne") }
+                    Text(
+                        text = "Rift Walls",
+                        color = AppColors.TextPrimary,
+                        fontFamily = headerFont,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp
+                    )
                     LiquidGlassIconButton(
                         icon = Icons.Rounded.Settings,
                         contentDescription = "Settings",
