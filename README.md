@@ -7,7 +7,7 @@
 
 # Rift
 
-### Depth-Effect Live Wallpaper & Clock Studio for Android
+### iOS-style depth effect live wallpapers for Android. AI subject cutout puts the clock behind your photo. Built with Kotlin, Jetpack Compose and ML Kit.
 
 <br/>
 
@@ -38,7 +38,7 @@
 #### Depth & Live Wallpaper Engine
 - **AI Subject Segmentation** — automatically isolates foreground subjects using Google ML Kit (`play-services-mlkit-subject-segmentation`) so the clock sits cleanly behind the subject.
 - **Native `WallpaperService`** — layered Background → Clock → Foreground Cutout → Date HUD rendering in `DepthWallpaperService`, synced to minute boundaries and midnight rollovers.
-- **Manual Mask Editor** — refine cutouts with Brush & Eraser tools, `1x–6x` pinch-to-zoom/pan, Undo/Redo/Reset, and full-resolution PNG export.
+- **Manual Mask Editor** — refine cutouts with Brush & Eraser tools, Undo/Redo/Reset, and full-resolution PNG export.
 - **Zero-Idle-Drain Rendering** — pauses rendering when the screen is off and redraws immediately on wake.
 
 #### Explore & Catalog
