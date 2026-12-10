@@ -214,6 +214,7 @@ fun HomeScreen(
     var deleteTarget by remember { mutableStateOf<WallpaperProject?>(null) }
     var projectMenuTarget by remember { mutableStateOf<Pair<WallpaperProject, Offset>?>(null) }
     var publishTarget by remember { mutableStateOf<WallpaperProject?>(null) }
+    var deleteCatalogTarget by remember { mutableStateOf<RemoteWallpaperItem?>(null) }
     var publishingStatus by remember { mutableStateOf<String?>(null) }
     var useOpticalLens by remember { mutableStateOf(AppSettings.load(context).liquidGlassLens) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1158,6 +1159,26 @@ fun HomeScreen(
                             .weight(1f)
                             .padding(end = 12.dp)
                     )
+                    if (BuildConfig.DEBUG && GitHubCatalogPublisher.isAllowed(context)) {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .size(42.dp)
+                                .liquidGlassSurface(shape = CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    deleteCatalogTarget = item
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete from Catalog",
+                                tint = Color(0xFFFF6B6B),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(42.dp)
@@ -1422,6 +1443,83 @@ fun HomeScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { publishTarget = null }) {
+                        Text("Cancel", color = AppColors.TextSecondary)
+                    }
+                }
+            )
+        }
+
+        deleteCatalogTarget?.let { target ->
+            var tokenInput by remember(target.id) {
+                mutableStateOf(GitHubCatalogPublisher.getSavedToken(context))
+            }
+            LiquidGlassAlertDialog(
+                onDismissRequest = { deleteCatalogTarget = null },
+                title = {
+                    Text(
+                        "Delete from Catalog",
+                        color = AppColors.TextPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "Debug-only: remove \"${target.title}\" and its files from Depth-Catalog?",
+                            color = AppColors.TextSecondary,
+                            fontSize = 13.sp
+                        )
+                        if (tokenInput.isBlank()) {
+                            OutlinedTextField(
+                                value = tokenInput,
+                                onValueChange = { tokenInput = it },
+                                label = { Text("GitHub PAT (repo scope)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = AppColors.TextPrimary,
+                                    unfocusedTextColor = AppColors.TextPrimary,
+                                    focusedBorderColor = AppColors.AccentGold,
+                                    unfocusedBorderColor = AppColors.BorderDark
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = tokenInput.isNotBlank(),
+                        onClick = {
+                            val token = tokenInput.trim()
+                            GitHubCatalogPublisher.saveToken(context, token)
+                            deleteCatalogTarget = null
+                            previewSheetState = null
+                            scope.launch {
+                                try {
+                                    publishingStatus = "Deleting from catalog..."
+                                    GitHubCatalogPublisher.deleteCatalogWallpaper(
+                                        context = context,
+                                        token = token,
+                                        item = target,
+                                        onStatus = { status -> publishingStatus = status }
+                                    )
+                                    publishingStatus = null
+                                    snackbarHostState.showSnackbar("Removed \"${target.title}\" from Depth-Catalog!")
+                                    loadCatalog(forceRefresh = true)
+                                } catch (e: Exception) {
+                                    publishingStatus = null
+                                    snackbarHostState.showSnackbar("Delete failed: ${e.message}")
+                                }
+                            }
+                        }
+                    ) {
+                        Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteCatalogTarget = null }) {
                         Text("Cancel", color = AppColors.TextSecondary)
                     }
                 }

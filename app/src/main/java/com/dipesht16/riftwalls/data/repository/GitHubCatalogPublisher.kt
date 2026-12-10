@@ -174,6 +174,64 @@ object GitHubCatalogPublisher {
         newItem
     }
 
+    suspend fun deleteCatalogWallpaper(
+        context: Context,
+        token: String,
+        item: RemoteWallpaperItem,
+        onStatus: (String) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        if (!isAllowed(context)) {
+            throw SecurityException("Catalog delete is only available in debug builds.")
+        }
+        val cleanToken = token.trim()
+        require(cleanToken.isNotEmpty()) { "GitHub token is required." }
+
+        onStatus("Updating wallpapers.json...")
+        val existing = fetchRepoFile(cleanToken, "wallpapers.json")
+            ?: throw IllegalStateException("wallpapers.json not found in repo.")
+        val currentCatalog = prettyJson.decodeFromString<RemoteCatalogResponse>(existing.second)
+        val updatedCatalog = currentCatalog.copy(
+            wallpapers = currentCatalog.wallpapers.filterNot { it.id == item.id }
+        )
+
+        putFileToGitHub(
+            token = cleanToken,
+            repoPath = "wallpapers.json",
+            bytes = prettyJson.encodeToString(RemoteCatalogResponse.serializer(), updatedCatalog)
+                .toByteArray(Charsets.UTF_8),
+            commitMessage = "Remove ${item.title} from catalog",
+            existingSha = existing.first
+        )
+
+        val assetPaths = listOfNotNull(item.bg, item.fg, item.thumb)
+            .map { it.trimStart('/') }
+            .filter { it.isNotBlank() && !it.startsWith("http://") && !it.startsWith("https://") }
+            .distinct()
+        for (repoPath in assetPaths) {
+            onStatus("Removing $repoPath...")
+            runCatching {
+                val fileInfo = fetchRepoFile(cleanToken, repoPath)
+                if (fileInfo != null) {
+                    deleteFileFromGitHub(
+                        token = cleanToken,
+                        repoPath = repoPath,
+                        sha = fileInfo.first,
+                        commitMessage = "Delete $repoPath"
+                    )
+                }
+            }
+        }
+
+        runCatching {
+            val purgeUrl = URL("https://purge.jsdelivr.net/gh/$OWNER/$REPO@$BRANCH/wallpapers.json")
+            (purgeUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 4000
+                requestMethod = "GET"
+            }.inputStream.close()
+        }
+    }
+
     private fun buildThumbnailBytes(thumbnailPath: String?, bgFile: File): ByteArray {
         val thumbFile = thumbnailPath?.let(::File)?.takeIf { it.exists() } ?: bgFile
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -254,6 +312,40 @@ object GitHubCatalogPublisher {
             if (conn.responseCode !in 200..299) {
                 val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 throw IllegalStateException("GitHub upload failed for $repoPath (${conn.responseCode}): $err")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun deleteFileFromGitHub(
+        token: String,
+        repoPath: String,
+        sha: String,
+        commitMessage: String
+    ) {
+        val url = URL("https://api.github.com/repos/$OWNER/$REPO/contents/$repoPath")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "DELETE"
+            doOutput = true
+            connectTimeout = 15000
+            readTimeout = 15000
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        val payload = JSONObject().apply {
+            put("message", commitMessage)
+            put("sha", sha)
+            put("branch", BRANCH)
+        }.toString()
+
+        try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                throw IllegalStateException("GitHub delete failed for $repoPath (${conn.responseCode}): $err")
             }
         } finally {
             conn.disconnect()
