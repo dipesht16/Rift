@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.yourcompany.depthx"
+    namespace = "com.dipesht16.riftwalls"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.yourcompany.depthx"
+        applicationId = "com.dipesht16.riftwalls"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -36,6 +36,15 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
     }
 }
 
@@ -64,6 +73,7 @@ dependencies {
     implementation(libs.mlkit.subject.segmentation)
     implementation(libs.coil.compose)
     implementation(libs.vitro)
+    implementation(libs.lottie.compose)
 
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
