@@ -157,6 +157,7 @@ import com.dipesht16.riftwalls.ui.components.WallpaperPreview
 import com.dipesht16.riftwalls.ui.components.WallpaperSkeletonCard
 import com.dipesht16.riftwalls.ui.components.bitChordGlass
 import com.dipesht16.riftwalls.ui.components.formatPreviewClock
+import com.dipesht16.riftwalls.ui.components.getRealScreenAspectRatio
 import com.dipesht16.riftwalls.ui.components.liquidGlassSurface
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import com.dipesht16.riftwalls.ui.theme.FontHelper
@@ -1812,6 +1813,7 @@ private fun RemoteWallpaperCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
     val thumbUrl = remember(item.thumb, baseUrl) { item.resolveUrl(baseUrl, item.thumb) }
     val shape = RoundedCornerShape(18.dp)
     val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
@@ -1833,7 +1835,7 @@ private fun RemoteWallpaperCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(9f / 16f)
+            .aspectRatio(screenRatio)
             .liquidGlassSurface(shape = shape)
             .clip(shape)
             .clickable(onClick = onClick)

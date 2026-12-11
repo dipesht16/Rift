@@ -36,6 +36,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,7 +55,9 @@ fun ProjectCard(
     onOpenMenu: (Offset) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
     var anchorBottomRight by remember { mutableStateOf(Offset.Zero) }
     var menuPop by remember { mutableStateOf(false) }
     val menuScale by animateFloatAsState(
@@ -76,7 +79,7 @@ fun ProjectCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(9f / 16f)
+            .aspectRatio(screenRatio)
             .then(
                 if (project.isActive) {
                     Modifier.shadow(

@@ -377,7 +377,7 @@ private fun drawCenterCrop(canvas: android.graphics.Canvas, src: Bitmap, dstW: I
     canvas.drawBitmap(src, srcRect, Rect(0, 0, dstW, dstH), null)
 }
 
-private fun getRealScreenAspectRatio(context: Context): Float {
+fun getRealScreenAspectRatio(context: Context): Float {
     return try {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
         if (wm != null) {

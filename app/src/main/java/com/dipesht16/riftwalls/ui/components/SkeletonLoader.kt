@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -73,10 +75,12 @@ fun WallpaperSkeletonCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(18.dp)
 ) {
+    val context = LocalContext.current
+    val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
     WallpaperSkeletonBox(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(9f / 16f),
+            .aspectRatio(screenRatio),
         shape = shape
     )
 }
