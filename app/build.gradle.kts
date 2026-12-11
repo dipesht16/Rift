@@ -12,8 +12,8 @@ android {
         applicationId = "com.dipesht16.riftwalls"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -88,7 +88,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.mlkit.subject.segmentation)
     implementation(libs.coil.compose)
-    implementation(libs.vitro)
+    implementation(libs.backdrop)
     implementation(libs.lottie.compose)
 
     debugImplementation(libs.androidx.ui.tooling)
