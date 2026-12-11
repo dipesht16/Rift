@@ -11,8 +11,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,82 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import com.dipesht16.riftwalls.ui.theme.AppColors
-import io.github.itshedimisawi.vitro.Glass
-import io.github.itshedimisawi.vitro.glassEffect
 import kotlin.math.roundToInt
-
-@Composable
-fun Modifier.liquidGlassSurface(
-    shape: CornerBasedShape = RoundedCornerShape(14.dp),
-    isSelected: Boolean = false
-): Modifier {
-    val vitroBackdrop = LocalVitroBackdrop.current
-    if (vitroBackdrop != null) {
-        val glass = if (isSelected) {
-            Glass.Regular.tint(AppColors.AccentGold.copy(alpha = 0.22f))
-        } else {
-            Glass.Clear.tint(Color.White.copy(alpha = 0.05f))
-        }
-        return this
-            .glassEffect(
-                backdrop = vitroBackdrop,
-                glass = glass,
-                shape = shape
-            )
-            .then(
-                if (isSelected) {
-                    Modifier.border(
-                        width = 1.2.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                AppColors.AccentGold.copy(alpha = 0.85f),
-                                Color.White.copy(alpha = 0.22f)
-                            )
-                        ),
-                        shape = shape
-                    )
-                } else Modifier
-            )
-    }
-
-    val topSurface = if (AppColors.IsLight) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.10f)
-    val bottomSurface = if (AppColors.IsLight) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.04f)
-    val topBorder = if (AppColors.IsLight) Color.White.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.28f)
-    val bottomBorder = if (AppColors.IsLight) AppColors.BorderDark.copy(alpha = 0.70f) else Color.White.copy(alpha = 0.08f)
-
-    val bgBrush = if (isSelected) {
-        Brush.verticalGradient(
-            colors = listOf(
-                AppColors.AccentGold.copy(alpha = 0.22f),
-                AppColors.AccentGold.copy(alpha = 0.09f)
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(topSurface, bottomSurface)
-        )
-    }
-    val borderBrush = if (isSelected) {
-        Brush.verticalGradient(
-            colors = listOf(
-                AppColors.AccentGold.copy(alpha = 0.85f),
-                AppColors.GlassBase.copy(alpha = 0.18f)
-            )
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(topBorder, bottomBorder)
-        )
-    }
-    return this
-        .clip(shape)
-        .background(bgBrush)
-        .border(
-            width = if (isSelected) 1.2.dp else 1.dp,
-            brush = borderBrush,
-            shape = shape
-        )
-}
 
 @Composable
 fun LiquidGlassAlertDialog(
@@ -293,22 +216,12 @@ fun LiquidGlassSliderTrack(
         currentOnValueChange(newVal)
     }
 
-    val vitroBackdrop = LocalVitroBackdrop.current
     Box(
         modifier = modifier
             .height(28.dp)
             .alpha(if (isEnabled) 1f else 0.45f)
-            .then(
-                if (vitroBackdrop != null) {
-                    Modifier.glassEffect(
-                        backdrop = vitroBackdrop,
-                        glass = Glass.Clear.tint(Color.White.copy(alpha = 0.04f)),
-                        shape = RoundedCornerShape(50)
-                    )
-                } else {
-                    Modifier.clip(RoundedCornerShape(50))
-                }
-            )
+            .liquidGlass(shape = RoundedCornerShape(50), surfaceAlpha = 0.12f, blurRadiusDp = 12f)
+            .clip(RoundedCornerShape(50))
             .onSizeChanged { trackWidthPx = it.width.toFloat() }
                 .pointerInput(isEnabled, min, max) {
                     if (!isEnabled) return@pointerInput
@@ -493,7 +406,6 @@ fun LiquidGlassSwitch(
         animationSpec = tween(durationMillis = 200),
         label = "LiquidGlassSwitchThumb"
     )
-    val vitroBackdrop = LocalVitroBackdrop.current
     val trackOffColors = if (AppColors.IsLight) {
         listOf(Color.Black.copy(alpha = 0.06f), Color.Black.copy(alpha = 0.11f))
     } else {
@@ -509,21 +421,8 @@ fun LiquidGlassSwitch(
             .width(50.dp)
             .height(28.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .then(
-                if (vitroBackdrop != null) {
-                    Modifier.glassEffect(
-                        backdrop = vitroBackdrop,
-                        glass = if (checked) {
-                            Glass.Regular.tint(AppColors.AccentGold.copy(alpha = 0.24f))
-                        } else {
-                            Glass.Clear.tint(Color.White.copy(alpha = 0.05f))
-                        },
-                        shape = RoundedCornerShape(50)
-                    )
-                } else {
-                    Modifier.clip(RoundedCornerShape(50))
-                }
-            )
+            .liquidGlass(shape = RoundedCornerShape(50), isSelected = checked, surfaceAlpha = 0.14f, blurRadiusDp = 12f)
+            .clip(RoundedCornerShape(50))
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -618,40 +517,11 @@ fun LiquidGlassResetButton(
     contentDescription: String,
     modifier: Modifier = Modifier
 ) {
-    val vitroBackdrop = LocalVitroBackdrop.current
     Box(
         modifier = modifier
             .size(24.dp)
-            .then(
-                if (vitroBackdrop != null) {
-                    Modifier.glassEffect(
-                        backdrop = vitroBackdrop,
-                        glass = Glass.Clear.tint(Color.White.copy(alpha = 0.06f)),
-                        shape = CircleShape
-                    )
-                } else {
-                    Modifier
-                        .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.12f),
-                                    Color.White.copy(alpha = 0.05f)
-                                )
-                            )
-                        )
-                        .border(
-                            width = 0.9.dp,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.36f),
-                                    Color.White.copy(alpha = 0.10f)
-                                )
-                            ),
-                            shape = CircleShape
-                        )
-                }
-            )
+            .liquidGlass(shape = CircleShape, surfaceAlpha = 0.14f, blurRadiusDp = 12f)
+            .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -725,7 +595,7 @@ fun DateTabContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidGlassSurface(shape = RoundedCornerShape(14.dp), isSelected = config.showDate)
+                .liquidGlass(shape = RoundedCornerShape(14.dp), isSelected = config.showDate)
                 .clickable(enabled = isEnabled) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onConfigChanged(config.copy(showDate = !config.showDate))
@@ -795,7 +665,6 @@ fun DateTabContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DateSettingsTabContent(
     config: WallpaperConfig,
@@ -803,18 +672,7 @@ fun DateSettingsTabContent(
     onConfigChanged: (WallpaperConfig) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val swatches = remember {
-        listOf(
-            Color.White,
-            Color(0xFFFFD700),
-            Color(0xFF64B5F6),
-            Color(0xFFA5D6A7),
-            Color(0xFFEF9A9A),
-            Color(0xFFCE93D8),
-            Color(0xFFFFCC80),
-            Color(0xFF80DEEA)
-        )
-    }
+    val dateStyleEnabled = isEnabled && config.showDate
     val formats = remember {
         listOf(
             "EEE, MMM dd" to "Mon, Jan 15",
@@ -831,93 +689,75 @@ fun DateSettingsTabContent(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
+        if (isEnabled && !config.showDate) {
+            Text(
+                text = "Please enable Show Date in Date tab to use this section",
+                color = AppColors.AccentGold,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(bottom = 14.dp)
+            )
+        }
+
+        StudioColorPickerRow(
+            title = "Date Color",
+            selectedColor = config.dateColor,
+            defaultColor = -1,
+            isEnabled = dateStyleEnabled,
+            onColorSelected = { onConfigChanged(config.copy(dateColor = it)) }
+        )
+
+        Spacer(modifier = Modifier.height(28.dp))
         StudioSectionHeader(
-            title = "Font Color",
-            isEnabled = isEnabled,
-            onReset = { onConfigChanged(config.copy(dateColor = -1)) }
+            title = "Date Format",
+            isEnabled = dateStyleEnabled,
+            onReset = { onConfigChanged(config.copy(dateFormat = "EEE, MMM dd")) }
         )
         Spacer(modifier = Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.alpha(if (isEnabled) 1f else 0.5f),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier.alpha(if (dateStyleEnabled) 1f else 0.45f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            swatches.forEach { color ->
-                val isSelected = config.dateColor == color.toArgb()
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .border(
-                            width = if (isSelected) 3.dp else 0.dp,
-                            color = if (isSelected) AppColors.AccentGold else Color.Transparent,
-                            shape = CircleShape
-                        )
-                        .clickable(enabled = isEnabled) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onConfigChanged(config.copy(dateColor = color.toArgb()))
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = Color.Black,
-                            modifier = Modifier.size(16.dp)
-                        )
+            formats.chunked(2).forEach { rowItems ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rowItems.forEach { (value, preview) ->
+                        val isSelected = config.dateFormat == value
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .liquidGlass(shape = RoundedCornerShape(50), isSelected = isSelected)
+                                .clickable(enabled = dateStyleEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onConfigChanged(config.copy(dateFormat = value))
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = preview,
+                                color = if (isSelected) AppColors.AccentGold else Color.White.copy(alpha = 0.84f),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        }
                     }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(28.dp))
-        StudioSectionHeader(
-            title = "Date Format",
-            isEnabled = isEnabled,
-            onReset = { onConfigChanged(config.copy(dateFormat = "EEE, MMM dd")) }
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        FlowRow(
-            modifier = Modifier.alpha(if (isEnabled) 1f else 0.5f),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            formats.forEach { (value, preview) ->
-                val isSelected = config.dateFormat == value
-                Box(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .liquidGlassSurface(shape = RoundedCornerShape(50), isSelected = isSelected)
-                        .clickable(enabled = isEnabled) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onConfigChanged(config.copy(dateFormat = value))
-                        }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = preview,
-                        color = if (isSelected) AppColors.AccentGold else Color.White.copy(alpha = 0.84f),
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(28.dp))
-        StudioSectionHeader(title = "Text Style", isEnabled = isEnabled)
+        StudioSectionHeader(title = "Text Style", isEnabled = dateStyleEnabled)
         Spacer(modifier = Modifier.height(8.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidGlassSurface(shape = RoundedCornerShape(14.dp))
+                .alpha(if (dateStyleEnabled) 1f else 0.45f)
+                .liquidGlass(shape = RoundedCornerShape(14.dp))
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = isEnabled) {
+                    .clickable(enabled = dateStyleEnabled) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onConfigChanged(config.copy(dateAllCaps = !config.dateAllCaps))
                     }
@@ -926,20 +766,20 @@ fun DateSettingsTabContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("All Caps", color = if (isEnabled) Color.White else Color.Gray, fontSize = 15.sp)
+                    Text("All Caps", color = if (dateStyleEnabled) Color.White else Color.Gray, fontSize = 15.sp)
                     Text("MON, JAN 15", color = AppColors.TextMuted, fontSize = 12.sp)
                 }
                 LiquidGlassSwitch(
                     checked = config.dateAllCaps,
                     onCheckedChange = { onConfigChanged(config.copy(dateAllCaps = it)) },
-                    enabled = isEnabled
+                    enabled = dateStyleEnabled
                 )
             }
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = isEnabled) {
+                    .clickable(enabled = dateStyleEnabled) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onConfigChanged(config.copy(dateBold = !config.dateBold))
                     }
@@ -948,13 +788,13 @@ fun DateSettingsTabContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("Bold Text", color = if (isEnabled) Color.White else Color.Gray, fontSize = 15.sp)
+                    Text("Bold Text", color = if (dateStyleEnabled) Color.White else Color.Gray, fontSize = 15.sp)
                     Text("Heavier font weight", color = AppColors.TextMuted, fontSize = 12.sp)
                 }
                 LiquidGlassSwitch(
                     checked = config.dateBold,
                     onCheckedChange = { onConfigChanged(config.copy(dateBold = it)) },
-                    enabled = isEnabled
+                    enabled = dateStyleEnabled
                 )
             }
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
@@ -962,7 +802,7 @@ fun DateSettingsTabContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = isEnabled) {
+                    .clickable(enabled = dateStyleEnabled) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onConfigChanged(config.copy(dateLiquidGlassEnabled = !config.dateLiquidGlassEnabled))
                     }
@@ -973,7 +813,7 @@ fun DateSettingsTabContent(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Remove Glass Style",
-                        color = if (isEnabled) Color.White else Color.Gray,
+                        color = if (dateStyleEnabled) Color.White else Color.Gray,
                         fontSize = 15.sp
                     )
                     Text(
@@ -988,7 +828,7 @@ fun DateSettingsTabContent(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onConfigChanged(config.copy(dateLiquidGlassEnabled = !shouldRemove))
                     },
-                    enabled = isEnabled
+                    enabled = dateStyleEnabled
                 )
             }
         }
