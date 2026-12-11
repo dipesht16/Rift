@@ -34,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,13 +60,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.itshedimisawi.vitro.glassBackdrop
-import io.github.itshedimisawi.vitro.rememberGlassBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.dipesht16.riftwalls.data.model.AppSettings
 import com.dipesht16.riftwalls.ui.components.AuroraMeshBackground
 import com.dipesht16.riftwalls.ui.components.LiquidGlassIconButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassLoadingCard
 import com.dipesht16.riftwalls.ui.components.LiquidGlassPillBar
+import com.dipesht16.riftwalls.ui.components.LocalAppBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassEnabled
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassOpticalLens
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -83,8 +87,9 @@ fun CropScreen(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val useOpticalLens = remember { AppSettings.load(context).liquidGlassLens }
-    val backdrop = rememberGlassBackdrop()
+    val appSettings = remember { AppSettings.load(context) }
+    val useOpticalLens = appSettings.liquidGlassLens
+    val backdrop = rememberLayerBackdrop()
 
     // Exact device physical screen dimensions for 1:1 wallpaper crop aspect ratio
     val displayMetrics = remember { context.resources.displayMetrics }
@@ -130,11 +135,16 @@ fun CropScreen(
 
         val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
 
+        CompositionLocalProvider(
+            LocalAppBackdrop provides backdrop,
+            LocalLiquidGlassEnabled provides !appSettings.reduceDynamicBlur,
+            LocalLiquidGlassOpticalLens provides useOpticalLens
+        ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .glassBackdrop(backdrop)
+                    .layerBackdrop(backdrop)
             ) {
                 AuroraMeshBackground()
                 Column(
@@ -382,6 +392,7 @@ fun CropScreen(
                     )
                 }
             }
+        }
         }
     }
 }

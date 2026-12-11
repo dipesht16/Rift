@@ -68,13 +68,15 @@ import com.dipesht16.riftwalls.data.model.AppSettings
 import com.dipesht16.riftwalls.data.service.FileManager
 import androidx.compose.runtime.CompositionLocalProvider
 import com.dipesht16.riftwalls.ui.components.AuroraMeshBackground
-import com.dipesht16.riftwalls.ui.components.LocalVitroBackdrop
-import io.github.itshedimisawi.vitro.glassBackdrop
-import io.github.itshedimisawi.vitro.rememberGlassBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalAppBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassEnabled
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassOpticalLens
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.dipesht16.riftwalls.ui.components.LiquidGlassAlertDialog
 import com.dipesht16.riftwalls.ui.components.LiquidGlassIconButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassSwitch
-import com.dipesht16.riftwalls.ui.components.liquidGlassSurface
+import com.dipesht16.riftwalls.ui.components.liquidGlass
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import com.dipesht16.riftwalls.ui.theme.AppThemeMode
 import kotlinx.coroutines.launch
@@ -88,7 +90,7 @@ fun SettingsScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val backdrop = rememberGlassBackdrop()
+    val backdrop = rememberLayerBackdrop()
 
     var settings by remember { mutableStateOf(AppSettings.load(context)) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
@@ -101,28 +103,24 @@ fun SettingsScreen(
     }
 
     CompositionLocalProvider(
-        LocalVitroBackdrop provides backdrop
+        LocalAppBackdrop provides backdrop,
+        LocalLiquidGlassEnabled provides !settings.reduceDynamicBlur,
+        LocalLiquidGlassOpticalLens provides settings.liquidGlassLens
     ) {
         Scaffold(
             containerColor = AppColors.PrimaryBg,
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { _ ->
         Box(modifier = Modifier.fillMaxSize()) {
-            Box(
+            AuroraMeshBackground(modifier = Modifier.layerBackdrop(backdrop))
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .glassBackdrop(backdrop)
+                    .verticalScroll(rememberScrollState())
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(top = 68.dp, bottom = 16.dp)
             ) {
-                AuroraMeshBackground()
-                CompositionLocalProvider(LocalVitroBackdrop provides null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(top = 68.dp, bottom = 16.dp)
-                    ) {
                         SectionTitle("Appearance")
                         ThemeDropdownCard(
                             selectedThemeId = settings.appTheme,
@@ -165,6 +163,12 @@ fun SettingsScreen(
                 enabled = supportsLens,
                 onCheckedChange = { updateSettings(settings.copy(liquidGlassLens = it)) }
             )
+            SettingsSwitchCard(
+                title = "Reduce Dynamic Blur",
+                subtitle = "Use lightweight translucent panels for smoother performance",
+                checked = settings.reduceDynamicBlur,
+                onCheckedChange = { updateSettings(settings.copy(reduceDynamicBlur = it)) }
+            )
 
             SectionTitle("Data & Storage")
             SettingsActionCard(
@@ -185,8 +189,6 @@ fun SettingsScreen(
             SettingsInfoCard("Version", BuildConfig.VERSION_NAME)
 
             Spacer(modifier = Modifier.height(40.dp))
-                    }
-                }
             }
 
             // Consistent Liquid Glass Header
@@ -291,7 +293,7 @@ private fun QualityPresetCard(selected: String, onSelect: (String) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .liquidGlassSurface(shape = RoundedCornerShape(14.dp))
+            .liquidGlass(shape = RoundedCornerShape(14.dp))
     ) {
         options.forEach { (key, title, subtitle) ->
             val isSelected = selected == key
@@ -359,7 +361,7 @@ private fun SettingsSwitchCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .liquidGlassSurface(shape = RoundedCornerShape(14.dp))
+            .liquidGlass(shape = RoundedCornerShape(14.dp))
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -394,7 +396,7 @@ private fun SettingsActionCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .liquidGlassSurface(shape = RoundedCornerShape(14.dp))
+            .liquidGlass(shape = RoundedCornerShape(14.dp))
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -414,7 +416,7 @@ private fun SettingsInfoCard(label: String, value: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .liquidGlassSurface(shape = RoundedCornerShape(14.dp))
+            .liquidGlass(shape = RoundedCornerShape(14.dp))
             .padding(horizontal = 16.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -451,7 +453,7 @@ private fun ThemeDropdownCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .liquidGlassSurface(shape = RoundedCornerShape(14.dp))
+                .liquidGlass(shape = RoundedCornerShape(14.dp))
                 .clickable { expanded = !expanded }
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,

@@ -12,6 +12,7 @@ data class AppSettings(
     val use24Hour: Boolean = true,
     val showGrid: Boolean = false,
     val liquidGlassLens: Boolean = false,
+    val reduceDynamicBlur: Boolean = false,
     val appTheme: String = "system"
 ) {
     fun save(context: Context) {
@@ -22,6 +23,7 @@ data class AppSettings(
             .putBoolean(KEY_USE_24_HOUR, use24Hour)
             .putBoolean(KEY_SHOW_GRID, showGrid)
             .putBoolean(KEY_LIQUID_GLASS_LENS, liquidGlassLens)
+            .putBoolean(KEY_REDUCE_DYNAMIC_BLUR, reduceDynamicBlur)
             .putString(KEY_APP_THEME, appTheme)
             .apply()
     }
@@ -33,6 +35,7 @@ data class AppSettings(
         private const val KEY_USE_24_HOUR = "use_24hour"
         private const val KEY_SHOW_GRID = "show_grid"
         private const val KEY_LIQUID_GLASS_LENS = "liquid_glass_lens"
+        private const val KEY_REDUCE_DYNAMIC_BLUR = "reduce_dynamic_blur"
         private const val KEY_APP_THEME = "app_theme"
 
         fun supportsOpticalLens(): Boolean =
@@ -46,6 +49,7 @@ data class AppSettings(
                 use24Hour = prefs.getBoolean(KEY_USE_24_HOUR, true),
                 showGrid = prefs.getBoolean(KEY_SHOW_GRID, false),
                 liquidGlassLens = prefs.getBoolean(KEY_LIQUID_GLASS_LENS, false) && supportsOpticalLens(),
+                reduceDynamicBlur = prefs.getBoolean(KEY_REDUCE_DYNAMIC_BLUR, false),
                 appTheme = prefs.getString(KEY_APP_THEME, "system") ?: "system"
             )
         }
