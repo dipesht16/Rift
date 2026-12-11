@@ -90,7 +90,7 @@ fun ProjectCard(
                     )
                 } else Modifier
             )
-            .liquidGlassSurface(shape = shape, isSelected = project.isActive)
+            .liquidGlass(shape = shape, isSelected = project.isActive)
             .clip(shape)
             .clickable { onTap() }
     ) {

@@ -27,7 +27,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,11 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dipesht16.riftwalls.ui.theme.AppColors
-import io.github.itshedimisawi.vitro.Glass
-import io.github.itshedimisawi.vitro.GlassBackdrop
-import io.github.itshedimisawi.vitro.glassEffect
-
-val LocalVitroBackdrop = staticCompositionLocalOf<GlassBackdrop?> { null }
+import com.kyant.backdrop.Backdrop
 
 @Composable
 fun AuroraMeshBackground(modifier: Modifier = Modifier) {
@@ -104,26 +99,11 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
     )
 }
 
-fun Modifier.bitChordGlass(
-    backdrop: GlassBackdrop,
-    shape: CornerBasedShape,
-    useOpticalLens: Boolean,
-    surfaceAlpha: Float = 0.24f
-): Modifier {
-    val tintColor = AppColors.SecondaryBg.copy(alpha = if (AppColors.IsLight) 0.45f else surfaceAlpha)
-    val baseGlass = if (useOpticalLens) Glass.Clear else Glass.Regular
-    return glassEffect(
-        backdrop = backdrop,
-        glass = baseGlass.tint(tintColor),
-        shape = shape
-    )
-}
-
 @Composable
 fun FrostedActionButton(
     text: String? = null,
     icon: ImageVector,
-    backdrop: GlassBackdrop,
+    backdrop: Backdrop,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: CornerBasedShape = CircleShape,
@@ -132,7 +112,7 @@ fun FrostedActionButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .bitChordGlass(backdrop = backdrop, shape = shape, useOpticalLens = useOpticalLens)
+            .liquidGlass(backdrop = backdrop, shape = shape, useOpticalLens = useOpticalLens)
             .clip(shape)
             .clickable(onClick = onClick)
             .then(
@@ -171,7 +151,7 @@ fun FrostedActionButton(
 fun LiquidGlassIconButton(
     icon: ImageVector,
     contentDescription: String,
-    backdrop: GlassBackdrop,
+    backdrop: Backdrop,
     useOpticalLens: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -182,7 +162,7 @@ fun LiquidGlassIconButton(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(44.dp)
-            .bitChordGlass(backdrop = backdrop, shape = CircleShape, useOpticalLens = useOpticalLens)
+            .liquidGlass(backdrop = backdrop, shape = CircleShape, useOpticalLens = useOpticalLens)
             .clip(CircleShape)
             .clickable(enabled = enabled, onClick = onClick)
     ) {
@@ -200,7 +180,7 @@ fun LiquidGlassIconButton(
  */
 @Composable
 fun LiquidGlassPillBar(
-    backdrop: GlassBackdrop,
+    backdrop: Backdrop,
     useOpticalLens: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit
@@ -210,7 +190,7 @@ fun LiquidGlassPillBar(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
             .height(44.dp)
-            .bitChordGlass(backdrop = backdrop, shape = CircleShape, useOpticalLens = useOpticalLens)
+            .liquidGlass(backdrop = backdrop, shape = CircleShape, useOpticalLens = useOpticalLens)
             .clip(CircleShape)
             .padding(horizontal = 8.dp),
         content = content
@@ -223,7 +203,7 @@ fun LiquidGlassPillBar(
 @Composable
 fun LiquidGlassLoadingCard(
     message: String,
-    backdrop: GlassBackdrop,
+    backdrop: Backdrop,
     useOpticalLens: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -231,7 +211,7 @@ fun LiquidGlassLoadingCard(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .bitChordGlass(
+            .liquidGlass(
                 backdrop = backdrop,
                 shape = shape,
                 useOpticalLens = useOpticalLens,

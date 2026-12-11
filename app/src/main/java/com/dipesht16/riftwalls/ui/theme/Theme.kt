@@ -10,7 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import io.github.itshedimisawi.vitro.LocalGlassDarkTheme
 
 enum class AppThemeMode(val id: String, val label: String) {
     SYSTEM("system", "System Default"),
@@ -206,10 +205,8 @@ fun DepthXTheme(
         )
     }
 
-    CompositionLocalProvider(LocalGlassDarkTheme provides !palette.isLight) {
-        MaterialTheme(
-            colorScheme = colorScheme,
-            content = content
-        )
-    }
+    MaterialTheme(
+        colorScheme = colorScheme,
+        content = content
+    )
 }
