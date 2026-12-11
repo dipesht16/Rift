@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Crop
@@ -47,7 +48,6 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -91,6 +91,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,22 +111,23 @@ import com.dipesht16.riftwalls.ui.components.DepthSliderRow
 import com.dipesht16.riftwalls.ui.components.LiquidGlassAlertDialog
 import com.dipesht16.riftwalls.ui.components.LiquidGlassIconButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassPillBar
-import com.dipesht16.riftwalls.ui.components.LocalVitroBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalAppBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassEnabled
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassOpticalLens
 import com.dipesht16.riftwalls.ui.components.StudioSectionHeader
+import com.dipesht16.riftwalls.ui.components.StudioColorPickerRow
 import com.dipesht16.riftwalls.ui.components.StudioToggleRow
 import com.dipesht16.riftwalls.ui.components.UnlockControlsHint
 import com.dipesht16.riftwalls.ui.components.WallpaperPreview
-import com.dipesht16.riftwalls.ui.components.bitChordGlass
-import com.dipesht16.riftwalls.ui.components.liquidGlassSurface
+import com.dipesht16.riftwalls.ui.components.liquidGlass
 import com.dipesht16.riftwalls.ui.components.renderProjectThumbnail
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import com.dipesht16.riftwalls.ui.theme.FontCategory
 import com.dipesht16.riftwalls.ui.theme.FontHelper
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
-import io.github.itshedimisawi.vitro.LocalGlassDarkTheme
-import io.github.itshedimisawi.vitro.glassBackdrop
-import io.github.itshedimisawi.vitro.rememberGlassBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -165,7 +167,7 @@ fun StudioScreen(
     val initialData = remember { wallpaperData }
     val initialConfig = remember { wallpaperConfig }
     val hasUnsavedChanges = wallpaperData != initialData || wallpaperConfig != initialConfig
-    val backdrop = rememberGlassBackdrop()
+    val backdrop = rememberLayerBackdrop()
     val tabScrollState = rememberScrollState()
     val tabBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
     val density = LocalDensity.current
@@ -329,7 +331,9 @@ fun StudioScreen(
     }
 
     CompositionLocalProvider(
-        LocalVitroBackdrop provides backdrop
+        LocalAppBackdrop provides backdrop,
+        LocalLiquidGlassEnabled provides !appSettings.reduceDynamicBlur,
+        LocalLiquidGlassOpticalLens provides appSettings.liquidGlassLens
     ) {
     Scaffold(
         containerColor = AppColors.PrimaryBg,
@@ -342,7 +346,7 @@ fun StudioScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .glassBackdrop(backdrop)
+                    .layerBackdrop(backdrop)
                     .background(AppColors.PrimaryBg)
             ) {
                 val origPath = wallpaperData.originalImagePath
@@ -411,32 +415,33 @@ fun StudioScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
-                // Clean, calm Top Bar with Liquid Glass Back button & Save/Apply pill
-                Row(
+                // Clean, calm Top Bar with Liquid Glass Back button, centered title, & Save/Apply pill
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     LiquidGlassIconButton(
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
                         backdrop = backdrop,
                         useOpticalLens = appSettings.liquidGlassLens,
-                        onClick = { handleBack() }
+                        onClick = { handleBack() },
+                        modifier = Modifier.align(Alignment.CenterStart)
                     )
 
                     Text(
                         text = if (existingProject != null) "Edit Project" else "Studio",
                         color = AppColors.TextPrimary,
                         fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.Center)
                     )
 
                     LiquidGlassPillBar(
                         backdrop = backdrop,
-                        useOpticalLens = appSettings.liquidGlassLens
+                        useOpticalLens = appSettings.liquidGlassLens,
+                        modifier = Modifier.align(Alignment.CenterEnd)
                     ) {
                         IconButton(
                             enabled = !isLoading && !isSaving && hasImage,
@@ -451,10 +456,10 @@ fun StudioScreen(
                                 )
                             } else {
                                 Icon(
-                                    Icons.Rounded.Save,
+                                    Icons.Rounded.BookmarkBorder,
                                     contentDescription = "Save Project",
                                     tint = if (hasImage) Color.White else Color.White.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                         }
@@ -619,7 +624,7 @@ fun StudioScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .bitChordGlass(
+                            .liquidGlass(
                                 backdrop = backdrop,
                                 shape = innerShape,
                                 useOpticalLens = appSettings.liquidGlassLens,
@@ -760,7 +765,7 @@ fun StudioScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(44.dp)
-                            .bitChordGlass(
+                            .liquidGlass(
                                 backdrop = backdrop,
                                 shape = CircleShape,
                                 useOpticalLens = appSettings.liquidGlassLens,
@@ -789,7 +794,7 @@ fun StudioScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .bitChordGlass(
+                            .liquidGlass(
                                 backdrop = backdrop,
                                 shape = innerShape,
                                 useOpticalLens = appSettings.liquidGlassLens,
@@ -797,15 +802,13 @@ fun StudioScreen(
                             )
                             .clip(innerShape)
                     ) {
-                        CompositionLocalProvider(LocalVitroBackdrop provides null) {
-                            when (selectedTabIndex) {
-                                0 -> BasicsTabContent(wallpaperConfig, hasImage, onConfigChanged)
-                                1 -> TypographyTabContent(wallpaperConfig, hasImage, onConfigChanged)
-                                2 -> EffectsTabContent(wallpaperConfig, hasImage, onConfigChanged)
-                                3 -> TransformTabContent(wallpaperConfig, hasImage, onConfigChanged)
-                                4 -> DateTabContent(wallpaperConfig, hasImage, onConfigChanged)
-                                5 -> DateSettingsTabContent(wallpaperConfig, hasImage, onConfigChanged)
-                            }
+                        when (selectedTabIndex) {
+                            0 -> BasicsTabContent(wallpaperConfig, hasImage, onConfigChanged)
+                            1 -> TypographyTabContent(wallpaperConfig, hasImage, onConfigChanged)
+                            2 -> EffectsTabContent(wallpaperConfig, hasImage, onConfigChanged)
+                            3 -> TransformTabContent(wallpaperConfig, hasImage, onConfigChanged)
+                            4 -> DateTabContent(wallpaperConfig, hasImage, onConfigChanged)
+                            5 -> DateSettingsTabContent(wallpaperConfig, hasImage, onConfigChanged)
                         }
                     }
                 }
@@ -949,7 +952,7 @@ private fun BasicsTabContent(
         Spacer(modifier = Modifier.height(20.dp))
         StudioToggleRow(
             label = "24-Hour Format",
-            subtitle = if (config.is24HourFormat) "Showing 24-hour clock (13:00â€“23:59)" else "Showing 12-hour clock (01:00â€“12:59)",
+            subtitle = if (config.is24HourFormat) "Showing 24-hour" else "Showing 12-hour",
             checked = config.is24HourFormat,
             isEnabled = isEnabled,
             onCheckedChange = { onConfigChanged(config.copy(is24HourFormat = it)) }
@@ -981,18 +984,6 @@ private fun TypographyTabContent(
     val selectedFamilyGroup = remember(catalog, config.fontFamily) {
         catalog.firstOrNull { group -> group.variants.any { it.id == config.fontFamily } }
     }
-    val swatches = remember {
-        listOf(
-            "Pure White" to Color.White,
-            "Cream" to Color(0xFFFFFDD0),
-            "Warm Amber" to Color(0xFFFFB300),
-            "Pastel Mint" to Color(0xFFA8E6CF),
-            "Soft Sky Blue" to Color(0xFF95D8EB),
-            "Rose Pink" to Color(0xFFFFB7B2),
-            "Lavender" to Color(0xFFE8D7FF),
-            "Highlight Yellow" to Color(0xFFFFF176)
-        )
-    }
 
     Column(
         modifier = Modifier
@@ -1019,7 +1010,7 @@ private fun TypographyTabContent(
                             if (category == FontCategory.FAVORITES) Modifier.width(44.dp) else Modifier
                         )
                         .alpha(if (isEnabled) 1f else 0.5f)
-                        .liquidGlassSurface(
+                        .liquidGlass(
                             shape = RoundedCornerShape(50),
                             isSelected = isCatSelected
                         )
@@ -1062,7 +1053,7 @@ private fun TypographyTabContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(70.dp)
-                    .liquidGlassSurface(shape = RoundedCornerShape(14.dp)),
+                    .liquidGlass(shape = RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1090,7 +1081,7 @@ private fun TypographyTabContent(
                             .width(108.dp)
                             .height(70.dp)
                             .alpha(if (isEnabled) 1f else 0.5f)
-                            .liquidGlassSurface(
+                            .liquidGlass(
                                 shape = RoundedCornerShape(14.dp),
                                 isSelected = isSelected
                             )
@@ -1155,7 +1146,7 @@ private fun TypographyTabContent(
                         modifier = Modifier
                             .height(32.dp)
                             .alpha(if (isEnabled) 1f else 0.5f)
-                            .liquidGlassSurface(
+                            .liquidGlass(
                                 shape = RoundedCornerShape(50),
                                 isSelected = isVarSelected
                             )
@@ -1178,45 +1169,124 @@ private fun TypographyTabContent(
         }
 
         Spacer(modifier = Modifier.height(28.dp))
-        StudioSectionHeader(
+        StudioColorPickerRow(
             title = "Font Color",
+            selectedColor = config.fontColor,
+            defaultColor = -1,
             isEnabled = isEnabled,
-            onReset = { onConfigChanged(config.copy(fontColor = -1)) }
+            onColorSelected = { onConfigChanged(config.copy(fontColor = it)) }
         )
-        Spacer(modifier = Modifier.height(12.dp))
+
+        Spacer(modifier = Modifier.height(24.dp))
+        StudioSectionHeader(
+            title = "Clock Style",
+            isEnabled = isEnabled,
+            onReset = { onConfigChanged(config.copy(clockFormat = "HH:MM")) }
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        val clockStyles = remember {
+            listOf(
+                "HHMM" to "1230",
+                "HH:MM" to "12:30",
+                "HH.MM" to "12.30",
+                "HH/MM" to "12/30",
+                "HH MM" to "12 30"
+            )
+        }
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(end = 8.dp)
         ) {
-            items(swatches) { (_, color) ->
-                val isSelected = config.fontColor == color.toArgb()
+            items(clockStyles) { (formatKey, previewLabel) ->
+                val isSelected = config.clockFormat == formatKey
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .height(38.dp)
                         .alpha(if (isEnabled) 1f else 0.5f)
-                        .border(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) AppColors.AccentGold else Color.White.copy(alpha = 0.15f),
-                            shape = CircleShape
-                        )
-                        .padding(3.dp)
-                        .clip(CircleShape)
-                        .background(color)
+                        .liquidGlass(shape = RoundedCornerShape(50), isSelected = isSelected)
                         .clickable(enabled = isEnabled) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onConfigChanged(config.copy(fontColor = color.toArgb()))
-                        },
+                            onConfigChanged(config.copy(clockFormat = formatKey))
+                        }
+                        .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = Color.Black.copy(alpha = 0.87f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Text(
+                        text = previewLabel,
+                        color = if (isSelected) AppColors.AccentGold else AppColors.TextPrimary.copy(alpha = 0.85f),
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    )
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+        StudioSectionHeader(
+            title = "Depth Style",
+            isEnabled = isEnabled,
+            onReset = { onConfigChanged(config.copy(depthMode = "Standard")) }
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        val depthStyles = remember {
+            listOf(
+                "Standard" to "Default",
+                "Hours Forward" to "Hours Forward",
+                "Minutes Forward" to "Minutes Forward"
+            )
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(end = 8.dp)
+        ) {
+            items(depthStyles) { (modeKey, label) ->
+                val isSelected = config.depthMode == modeKey
+                Box(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .alpha(if (isEnabled) 1f else 0.5f)
+                        .liquidGlass(shape = RoundedCornerShape(50), isSelected = isSelected)
+                        .clickable(enabled = isEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onConfigChanged(config.copy(depthMode = modeKey))
+                        }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) AppColors.AccentGold else AppColors.TextPrimary.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+        DepthSliderRow(
+            label = "Letter Spacing",
+            valueText = String.format("%.0f", config.letterSpacing),
+            value = config.letterSpacing,
+            min = -10f,
+            max = 25f,
+            isEnabled = isEnabled,
+            onValueChange = { onConfigChanged(config.copy(letterSpacing = it)) },
+            onReset = { onConfigChanged(config.copy(letterSpacing = 0f)) }
+        )
+
+        if (config.clockFormat == "HH/MM") {
+            Spacer(modifier = Modifier.height(18.dp))
+            DepthSliderRow(
+                label = "Line Spacing",
+                valueText = String.format("%.2fx", config.clockLineSpacing),
+                value = config.clockLineSpacing,
+                min = 0.6f,
+                max = 1.5f,
+                isEnabled = isEnabled,
+                onValueChange = { onConfigChanged(config.copy(clockLineSpacing = it)) },
+                onReset = { onConfigChanged(config.copy(clockLineSpacing = 0.90f)) }
+            )
         }
 
         if (!isEnabled) UnlockControlsHint()
@@ -1236,6 +1306,16 @@ private fun EffectsTabContent(
             .padding(16.dp)
     ) {
         StudioToggleRow(
+            label = "Depth Effect",
+            subtitle = "Place clock behind the foreground subject",
+            checked = config.depthEnabled,
+            isEnabled = isEnabled,
+            onCheckedChange = { enabled ->
+                onConfigChanged(config.copy(depthEnabled = enabled))
+            }
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        StudioToggleRow(
             label = "Liquid Glass Clock",
             subtitle = "Translucent glass clock with adaptive edge & depth",
             checked = config.liquidGlassClockEnabled,
@@ -1247,11 +1327,13 @@ private fun EffectsTabContent(
                             liquidGlassClockEnabled = true,
                             edgeStrokeEnabled = true,
                             atmosphericDepthEnabled = true,
+                            atmosphericAmount = 0.25f,
                             atmosphericLuma = 1.2f
                         )
                     } else if (enabled) {
                         config.copy(
                             liquidGlassClockEnabled = true,
+                            atmosphericAmount = 0.25f,
                             atmosphericLuma = 1.2f
                         )
                     } else {
