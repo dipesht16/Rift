@@ -3,6 +3,7 @@ package com.dipesht16.riftwalls.service
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -16,6 +17,13 @@ import android.util.Log
 import android.view.SurfaceHolder
 import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import com.dipesht16.riftwalls.ui.theme.FontHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -29,11 +37,29 @@ class DepthWallpaperService : WallpaperService() {
 
     inner class DepthWallpaperEngine : Engine(), SharedPreferences.OnSharedPreferenceChangeListener {
         private val TAG = "DepthWallpaperEngine"
+        private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private var loadJob: Job? = null
+
         private var backgroundBitmap: Bitmap? = null
         private var foregroundBitmap: Bitmap? = null
+        private var foregroundShadowBitmap: Bitmap? = null
+        private var shadowOffsetX: Float = 0f
+        private var shadowOffsetY: Float = 0f
+
+        private var loadedBgPath: String? = null
+        private var loadedFgPath: String? = null
+        private var loadedWidth: Int = 0
+        private var loadedHeight: Int = 0
+
         private lateinit var config: WallpaperConfig
         private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            color = Color.BLACK
+            alpha = 65
+        }
+        private val destRect = Rect()
 
         private var canvasWidth: Int = 0
         private var canvasHeight: Int = 0
@@ -71,6 +97,8 @@ class DepthWallpaperService : WallpaperService() {
             prefs.unregisterOnSharedPreferenceChangeListener(this)
             handler.removeCallbacks(updateRunnable)
             handler.removeCallbacks(midnightRunnable)
+            loadJob?.cancel()
+            serviceScope.cancel()
             recycleBitmaps()
         }
 
@@ -125,20 +153,93 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         private fun loadConfigAndBitmaps() {
-            val oldConfig = if (::config.isInitialized) config else null
             config = WallpaperConfig.fromSharedPreferences(this@DepthWallpaperService)
+            setupPaints()
 
-            if (canvasWidth > 0 && canvasHeight > 0) {
-                if (backgroundBitmap == null || backgroundBitmap?.isRecycled == true || oldConfig?.backgroundPath != config.backgroundPath) {
+            if (canvasWidth <= 0 || canvasHeight <= 0) return
+
+            val targetW = canvasWidth
+            val targetH = canvasHeight
+            val targetBgPath = config.backgroundPath
+            val targetFgPath = config.foregroundPath
+
+            val needBg = (backgroundBitmap == null || backgroundBitmap?.isRecycled == true ||
+                loadedBgPath != targetBgPath || loadedWidth != targetW || loadedHeight != targetH) &&
+                !targetBgPath.isNullOrEmpty()
+            val needFg = (foregroundBitmap == null || foregroundBitmap?.isRecycled == true ||
+                loadedFgPath != targetFgPath || loadedWidth != targetW || loadedHeight != targetH) &&
+                !targetFgPath.isNullOrEmpty()
+
+            if (!needBg && !needFg) {
+                if (targetBgPath.isNullOrEmpty() && backgroundBitmap != null) {
                     if (backgroundBitmap?.isRecycled == false) backgroundBitmap?.recycle()
-                    backgroundBitmap = BitmapLoader.loadOptimizedBitmap(config.backgroundPath, canvasWidth, canvasHeight)
+                    backgroundBitmap = null
+                    loadedBgPath = null
                 }
-                if (foregroundBitmap == null || foregroundBitmap?.isRecycled == true || oldConfig?.foregroundPath != config.foregroundPath) {
+                if (targetFgPath.isNullOrEmpty() && foregroundBitmap != null) {
                     if (foregroundBitmap?.isRecycled == false) foregroundBitmap?.recycle()
-                    foregroundBitmap = BitmapLoader.loadOptimizedBitmap(config.foregroundPath, canvasWidth, canvasHeight)
+                    foregroundBitmap = null
+                    if (foregroundShadowBitmap?.isRecycled == false) foregroundShadowBitmap?.recycle()
+                    foregroundShadowBitmap = null
+                    loadedFgPath = null
+                }
+                return
+            }
+
+            loadJob?.cancel()
+            val density = resources.displayMetrics.density
+            loadJob = serviceScope.launch {
+                val newBg = if (needBg) {
+                    BitmapLoader.loadOptimizedBitmap(targetBgPath, targetW, targetH)
+                } else null
+
+                val newFg = if (needFg) {
+                    BitmapLoader.loadOptimizedBitmap(targetFgPath, targetW, targetH)
+                } else null
+
+                var newShadow: Bitmap? = null
+                var newShadowOffsetX = 0f
+                var newShadowOffsetY = 0f
+                if (newFg != null) {
+                    try {
+                        val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            maskFilter = BlurMaskFilter(12f * density, BlurMaskFilter.Blur.NORMAL)
+                        }
+                        val offsetXY = IntArray(2)
+                        newShadow = newFg.extractAlpha(blurPaint, offsetXY)
+                        newShadowOffsetX = offsetXY[0].toFloat()
+                        newShadowOffsetY = offsetXY[1].toFloat() + 4f * density
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to create foreground shadow", e)
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    if (targetW != canvasWidth || targetH != canvasHeight) {
+                        newBg?.recycle()
+                        newFg?.recycle()
+                        newShadow?.recycle()
+                        return@withContext
+                    }
+                    if (needBg) {
+                        if (backgroundBitmap?.isRecycled == false) backgroundBitmap?.recycle()
+                        backgroundBitmap = newBg
+                        loadedBgPath = targetBgPath
+                    }
+                    if (needFg) {
+                        if (foregroundBitmap?.isRecycled == false) foregroundBitmap?.recycle()
+                        foregroundBitmap = newFg
+                        if (foregroundShadowBitmap?.isRecycled == false) foregroundShadowBitmap?.recycle()
+                        foregroundShadowBitmap = newShadow
+                        shadowOffsetX = newShadowOffsetX
+                        shadowOffsetY = newShadowOffsetY
+                        loadedFgPath = targetFgPath
+                    }
+                    loadedWidth = targetW
+                    loadedHeight = targetH
+                    drawWallpaper()
                 }
             }
-            setupPaints()
         }
 
         private fun setupPaints() {
@@ -178,14 +279,19 @@ class DepthWallpaperService : WallpaperService() {
             backgroundBitmap = null
             foregroundBitmap?.recycle()
             foregroundBitmap = null
+            foregroundShadowBitmap?.recycle()
+            foregroundShadowBitmap = null
+            loadedBgPath = null
+            loadedFgPath = null
         }
 
         private fun drawWallpaper() {
             if (!isVisible || canvasWidth <= 0 || canvasHeight <= 0) return
 
             if (!::config.isInitialized ||
-                ((backgroundBitmap == null || backgroundBitmap?.isRecycled == true) && !config.backgroundPath.isNullOrEmpty()) ||
-                ((foregroundBitmap == null || foregroundBitmap?.isRecycled == true) && !config.foregroundPath.isNullOrEmpty())
+                (loadJob?.isActive != true &&
+                    (((backgroundBitmap == null || backgroundBitmap?.isRecycled == true) && !config.backgroundPath.isNullOrEmpty()) ||
+                        ((foregroundBitmap == null || foregroundBitmap?.isRecycled == true) && !config.foregroundPath.isNullOrEmpty())))
             ) {
                 loadConfigAndBitmaps()
             }
@@ -197,8 +303,14 @@ class DepthWallpaperService : WallpaperService() {
             } ?: return
             try {
                 drawBackground(canvas)
-                drawClock(canvas)
-                drawForeground(canvas)
+                val splitDepth = ::config.isInitialized && config.depthEnabled && config.depthMode != "Standard"
+                drawClock(canvas, if (splitDepth) ClockDrawPass.BACK_ONLY else ClockDrawPass.ALL)
+                if (::config.isInitialized && config.depthEnabled) {
+                    drawForeground(canvas)
+                }
+                if (splitDepth) {
+                    drawClock(canvas, ClockDrawPass.FRONT_ONLY)
+                }
                 if (::config.isInitialized && config.showDate) {
                     drawDate(canvas)
                 }
@@ -211,15 +323,15 @@ class DepthWallpaperService : WallpaperService() {
 
         private fun drawBackground(canvas: Canvas) {
             val bg = backgroundBitmap
-            if (bg != null) {
-                val destRect = Rect(0, 0, canvasWidth, canvasHeight)
-                canvas.drawBitmap(bg, null, destRect, null)
+            if (bg != null && !bg.isRecycled) {
+                destRect.set(0, 0, canvasWidth, canvasHeight)
+                canvas.drawBitmap(bg, null, destRect, bitmapPaint)
             } else {
                 canvas.drawColor(Color.parseColor("#121212"))
             }
         }
 
-        private fun drawClock(canvas: Canvas) {
+        private fun drawClock(canvas: Canvas, pass: ClockDrawPass = ClockDrawPass.ALL) {
             val time = getCurrentTime()
             val density = resources.displayMetrics.density
             ClockGlassRenderer.drawClockLayer(
@@ -230,7 +342,8 @@ class DepthWallpaperService : WallpaperService() {
                 timeText = time,
                 config = config,
                 typeface = FontHelper.getTypeface(this@DepthWallpaperService, config.fontFamily),
-                backgroundBitmap = backgroundBitmap
+                backgroundBitmap = backgroundBitmap,
+                pass = pass
             )
         }
 
@@ -252,18 +365,24 @@ class DepthWallpaperService : WallpaperService() {
 
         private fun drawForeground(canvas: Canvas) {
             val fg = foregroundBitmap
-            if (fg != null) {
-                val destRect = Rect(0, 0, canvasWidth, canvasHeight)
-                canvas.drawBitmap(fg, null, destRect, null)
+            if (fg != null && !fg.isRecycled) {
+                val shadow = foregroundShadowBitmap
+                if (shadow != null && !shadow.isRecycled) {
+                    canvas.drawBitmap(shadow, shadowOffsetX, shadowOffsetY, shadowPaint)
+                }
+                destRect.set(0, 0, canvasWidth, canvasHeight)
+                canvas.drawBitmap(fg, null, destRect, bitmapPaint)
             }
         }
 
         private fun getCurrentTime(): String {
             val hourToken = if (config.is24HourFormat) "HH" else "hh"
             val pattern = when (config.clockFormat) {
+                "HHMM" -> "${hourToken}mm"
                 "HH:MM:SS" -> "$hourToken:mm:ss"
                 "HH.MM" -> "$hourToken.mm"
                 "HH/MM" -> "$hourToken/mm"
+                "HH MM" -> "$hourToken mm"
                 else -> "$hourToken:mm"
             }
             return SimpleDateFormat(pattern, Locale.getDefault()).format(Date())
