@@ -14,6 +14,11 @@ enum class FontCategory(val label: String) {
     FAVORITES("Favorites"),
     TALL("Tall Font"),
     FAMILIES("Multi-Style"),
+    MODERN("Modern & Minimal"),
+    ANIME("Pop & Manga"),
+    CYBER_PIXEL("Cyber & Pixel"),
+    GRUNGE("Distressed"),
+    PLAYFUL("Groovy"),
     DISPLAY("Display"),
     SYSTEM("Google & System")
 }
@@ -161,7 +166,7 @@ object FontHelper {
             )
         }
 
-        // 2. Multi-style families, then single-style display fonts
+        // 2. Multi-style families, then categorized single-style fonts
         val multiStyleGroups = mutableListOf<FontFamilyGroup>()
         val singleStyleGroups = mutableListOf<FontFamilyGroup>()
 
@@ -179,7 +184,7 @@ object FontHelper {
                 singleStyleGroups.add(
                     FontFamilyGroup(
                         familyName = family,
-                        category = FontCategory.DISPLAY,
+                        category = resolveDisplayCategory(family),
                         variants = variants
                     )
                 )
@@ -213,6 +218,45 @@ object FontHelper {
         return sorted.map { (variantLabel, assetPath) ->
             FontVariant(id = assetPath, label = variantLabel, assetPath = assetPath)
         }.distinctBy { it.id }
+    }
+
+    private fun resolveDisplayCategory(familyName: String): FontCategory {
+        val lower = familyName.lowercase()
+        return when {
+            lower.startsWith("anime") -> FontCategory.ANIME
+            lower.startsWith("cyber") ||
+                lower.startsWith("dot matrix") ||
+                lower.startsWith("pixel") ||
+                lower.contains("player one") ||
+                lower.contains("hexaplex") ||
+                lower.contains("shuttle") -> FontCategory.CYBER_PIXEL
+            lower.startsWith("grunge") ||
+                lower.contains("assassin") ||
+                lower.contains("toughwall") ||
+                lower.contains("wanderer") -> FontCategory.GRUNGE
+            lower.startsWith("playful") ||
+                lower.contains("goovy") ||
+                lower.contains("magicalneverland") ||
+                lower.contains("sparkygarden") ||
+                lower.contains("staychill") ||
+                lower.contains("wortel") ||
+                lower.contains("souldaisy") ||
+                lower.contains("goldenavocado") ||
+                lower.contains("nickelodeon") -> FontCategory.PLAYFUL
+            lower.startsWith("studio") ||
+                lower.startsWith("rift") ||
+                lower.startsWith("luxe") ||
+                lower.startsWith("aether") ||
+                lower.startsWith("outline") ||
+                lower.startsWith("block") ||
+                lower.startsWith("athletic") ||
+                lower in setOf(
+                    "gendy", "graceful", "kreativ", "hanora regular",
+                    "harbor nebula", "vantgard", "vanguard valor",
+                    "glance", "boone", "canis major", "six fence", "quick zip"
+                ) -> FontCategory.MODERN
+            else -> FontCategory.DISPLAY
+        }
     }
 
     private fun collectFontAssets(context: Context, dir: String): List<String> {
