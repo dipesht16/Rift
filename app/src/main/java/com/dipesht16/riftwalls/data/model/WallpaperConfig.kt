@@ -20,6 +20,7 @@ data class WallpaperConfig(
     val fontColor: Int = -1, // 0xFFFFFFFF in signed ARGB Int
     val fontFamily: String = "Roboto",
     val letterSpacing: Float = 0.0f,
+    val clockLineSpacing: Float = 0.90f,
     val secondaryColor: Int? = null,
 
     // Effects
@@ -33,8 +34,9 @@ data class WallpaperConfig(
     val edgeGlowIntensity: Float = 0.5f,
     val edgeLuma: Float = 2.5f,
     val atmosphericOpacity: Float = 1.0f,
-    val atmosphericAmount: Float = 1.0f,
+    val atmosphericAmount: Float = 0.25f,
     val atmosphericLuma: Float = 1.2f,
+    val depthEnabled: Boolean = true,
     val depthMode: String = "Standard",
 
     // Transform
@@ -77,6 +79,7 @@ data class WallpaperConfig(
             putInt("fontColor", fontColor)
 
             putFloat("letterSpacing", letterSpacing)
+            putFloat("clockLineSpacing", clockLineSpacing)
             putFloat("textOpacity", textOpacity)
 
             putBoolean("shadowEnabled", shadowEnabled)
@@ -90,6 +93,8 @@ data class WallpaperConfig(
             putFloat("atmosphericOpacity", atmosphericOpacity)
             putFloat("atmosphericAmount", atmosphericAmount)
             putFloat("atmosphericLuma", atmosphericLuma)
+            putBoolean("depthEnabled", depthEnabled)
+            putString("depthMode", depthMode)
 
             putFloat("rotation", rotation)
             putFloat("stretch", stretch)
@@ -129,6 +134,7 @@ data class WallpaperConfig(
                 fontFamily = prefs.getString("fontFamily", "Roboto") ?: "Roboto",
                 fontColor = prefs.getInt("fontColor", -1),
                 letterSpacing = prefs.getFloat("letterSpacing", 0.0f),
+                clockLineSpacing = prefs.getFloat("clockLineSpacing", 0.90f),
                 textOpacity = prefs.getFloat("textOpacity", 1.0f),
                 shadowEnabled = prefs.getBoolean("shadowEnabled", true),
                 strokeEnabled = prefs.getBoolean("strokeEnabled", false),
@@ -139,8 +145,10 @@ data class WallpaperConfig(
                 edgeGlowIntensity = prefs.getFloat("edgeGlowIntensity", 0.5f),
                 edgeLuma = prefs.getFloat("edgeLuma", 2.5f),
                 atmosphericOpacity = prefs.getFloat("atmosphericOpacity", 1.0f),
-                atmosphericAmount = prefs.getFloat("atmosphericAmount", 1.0f),
+                atmosphericAmount = prefs.getFloat("atmosphericAmount", 0.25f),
                 atmosphericLuma = prefs.getFloat("atmosphericLuma", 1.2f),
+                depthEnabled = prefs.getBoolean("depthEnabled", true),
+                depthMode = prefs.getString("depthMode", "Standard") ?: "Standard",
                 rotation = prefs.getFloat("rotation", 0.0f),
                 stretch = prefs.getFloat("stretch", 1.0f),
                 horizontalSkew = prefs.getFloat("horizontalSkew", 0.0f),

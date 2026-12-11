@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import com.dipesht16.riftwalls.service.BitmapLoader
+import com.dipesht16.riftwalls.service.ClockDrawPass
 import com.dipesht16.riftwalls.service.ClockGlassRenderer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -159,6 +160,11 @@ fun WallpaperPreview(
                     formatPreviewClock(config.clockFormat, config.is24HourFormat)
                 }
                 val densityPx = density.density
+                val clockPass = if (config.depthEnabled && config.depthMode != "Standard") {
+                    ClockDrawPass.BACK_ONLY
+                } else {
+                    ClockDrawPass.ALL
+                }
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawIntoCanvas { canvas ->
                         ClockGlassRenderer.drawClockLayer(
@@ -169,14 +175,16 @@ fun WallpaperPreview(
                             timeText = timeText,
                             config = config,
                             typeface = typeface,
-                            backgroundBitmap = bgForClock
+                            backgroundBitmap = bgForClock,
+                            pass = clockPass
                         )
                     }
                 }
             }
 
             // Layer 3: Foreground transparent cutout subject
-            if (data.originalImagePath != null &&
+            if (config.depthEnabled &&
+                data.originalImagePath != null &&
                 data.foregroundImagePath != null &&
                 File(data.foregroundImagePath).exists()
             ) {
@@ -193,6 +201,32 @@ fun WallpaperPreview(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+
+            // Layer 3b: Forward clock part (Hours Forward / Minutes Forward) drawn over subject
+            if (data.originalImagePath != null && config.depthEnabled && config.depthMode != "Standard") {
+                val typeface = remember(config.fontFamily) {
+                    FontHelper.getTypeface(context, config.fontFamily)
+                }
+                val timeText = remember(config.clockFormat, config.is24HourFormat) {
+                    formatPreviewClock(config.clockFormat, config.is24HourFormat)
+                }
+                val densityPx = density.density
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawIntoCanvas { canvas ->
+                        ClockGlassRenderer.drawClockLayer(
+                            canvas = canvas.nativeCanvas,
+                            canvasWidth = size.width.roundToInt(),
+                            canvasHeight = size.height.roundToInt(),
+                            density = densityPx,
+                            timeText = timeText,
+                            config = config,
+                            typeface = typeface,
+                            backgroundBitmap = bgForClock,
+                            pass = ClockDrawPass.FRONT_ONLY
+                        )
+                    }
+                }
             }
 
             // Layer 4: Date widget (HUD element on top)
@@ -280,9 +314,11 @@ fun WallpaperPreview(
 fun formatPreviewClock(clockFormat: String, is24Hour: Boolean): String {
     val hourToken = if (is24Hour) "HH" else "hh"
     val pattern = when (clockFormat) {
+        "HHMM" -> "${hourToken}mm"
         "HH:MM:SS" -> "$hourToken:mm:ss"
         "HH.MM" -> "$hourToken.mm"
         "HH/MM" -> "$hourToken/mm"
+        "HH MM" -> "$hourToken mm"
         else -> "$hourToken:mm"
     }
     return SimpleDateFormat(pattern, Locale.getDefault()).format(Date())
@@ -323,24 +359,40 @@ fun renderProjectThumbnail(
 
     // Clock
     val density = context.resources.displayMetrics.density
+    val thumbTime = formatPreviewClock(config.clockFormat, config.is24HourFormat)
+    val thumbTypeface = FontHelper.getTypeface(context, config.fontFamily)
     ClockGlassRenderer.drawClockLayer(
         canvas = canvas,
         canvasWidth = width,
         canvasHeight = height,
         density = density,
-        timeText = formatPreviewClock(config.clockFormat, config.is24HourFormat),
+        timeText = thumbTime,
         config = config,
-        typeface = FontHelper.getTypeface(context, config.fontFamily),
-        backgroundBitmap = bgForClock
+        typeface = thumbTypeface,
+        backgroundBitmap = bgForClock,
+        pass = if (config.depthEnabled && config.depthMode != "Standard") ClockDrawPass.BACK_ONLY else ClockDrawPass.ALL
     )
     // Foreground
     val fgPath = data.foregroundImagePath
-    if (fgPath != null && File(fgPath).exists()) {
+    if (config.depthEnabled && fgPath != null && File(fgPath).exists()) {
         val fg = BitmapFactory.decodeFile(fgPath)
         if (fg != null) {
             drawCenterCrop(canvas, fg, width, height)
             fg.recycle()
         }
+    }
+    if (config.depthEnabled && config.depthMode != "Standard") {
+        ClockGlassRenderer.drawClockLayer(
+            canvas = canvas,
+            canvasWidth = width,
+            canvasHeight = height,
+            density = density,
+            timeText = thumbTime,
+            config = config,
+            typeface = thumbTypeface,
+            backgroundBitmap = bgForClock,
+            pass = ClockDrawPass.FRONT_ONLY
+        )
     }
 
     // Date

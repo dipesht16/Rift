@@ -20,6 +20,12 @@ import androidx.annotation.RequiresApi
 import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import kotlin.math.roundToInt
 
+enum class ClockDrawPass {
+    ALL,
+    BACK_ONLY,
+    FRONT_ONLY
+}
+
 /**
  * Shared Canvas renderer for the clock layer (both standard and AGSL 3D Liquid Glass clock modes)
  * used by WallpaperPreview, thumbnail generation, and DepthWallpaperService.
@@ -95,9 +101,11 @@ object ClockGlassRenderer {
         timeText: String,
         config: WallpaperConfig,
         typeface: Typeface,
-        backgroundBitmap: Bitmap?
+        backgroundBitmap: Bitmap?,
+        pass: ClockDrawPass = ClockDrawPass.ALL
     ) {
         if (canvasWidth <= 0 || canvasHeight <= 0) return
+        if (pass == ClockDrawPass.FRONT_ONLY && config.depthMode == "Standard") return
 
         val x = (canvasWidth / 2f) + (config.horizontalPos - 0.48f) * canvasWidth * 2f
         val clockY = config.verticalPos * canvasHeight
@@ -113,7 +121,9 @@ object ClockGlassRenderer {
 
         val fm = basePaint.fontMetrics
         val y = clockY - fm.ascent
-        val pivotY = clockY + (fm.descent - fm.ascent) / 2f
+        val isStacked = config.clockFormat == "HH/MM" && timeText.contains('/')
+        val extraStackH = if (isStacked) basePaint.textSize * config.clockLineSpacing else 0f
+        val pivotY = clockY + (fm.descent - fm.ascent + extraStackH) / 2f
 
         val transformMatrix = Matrix().apply {
             if (config.rotation != 0f) {
@@ -144,9 +154,9 @@ object ClockGlassRenderer {
                     strokeWidth = strokeDp * density
                     clearShadowLayer()
                 }
-                canvas.drawText(timeText, x, y, strokePaint)
+                drawTimeTextOnCanvas(canvas, timeText, x, y, strokePaint, config, pass)
             }
-            canvas.drawText(timeText, x, y, basePaint)
+            drawTimeTextOnCanvas(canvas, timeText, x, y, basePaint, config, pass)
             canvas.restore()
             return
         }
@@ -163,7 +173,7 @@ object ClockGlassRenderer {
                 color = Color.argb((overallAlpha * 95f).roundToInt(), 0, 0, 0)
                 setShadowLayer(14f * widthScale, 0f, 6f * widthScale, Color.argb(170, 0, 0, 0))
             }
-            canvas.drawText(timeText, x, y, shadowPaint)
+            drawTimeTextOnCanvas(canvas, timeText, x, y, shadowPaint, config, pass)
             canvas.restore()
         }
 
@@ -184,7 +194,8 @@ object ClockGlassRenderer {
                 config = config,
                 backgroundBitmap = backgroundBitmap,
                 overallAlpha = overallAlpha,
-                bevelScale = 1f
+                bevelScale = 1f,
+                pass = pass
             )
         } else {
             drawFallbackLiquidGlassClock(
@@ -199,7 +210,8 @@ object ClockGlassRenderer {
                 basePaint = basePaint,
                 config = config,
                 backgroundBitmap = backgroundBitmap,
-                overallAlpha = (overallAlpha * 255).roundToInt()
+                overallAlpha = (overallAlpha * 255).roundToInt(),
+                pass = pass
             )
         }
     }
@@ -295,7 +307,8 @@ object ClockGlassRenderer {
         config: WallpaperConfig,
         backgroundBitmap: Bitmap,
         overallAlpha: Float,
-        bevelScale: Float = 1f
+        bevelScale: Float = 1f,
+        pass: ClockDrawPass = ClockDrawPass.ALL
     ) {
         // 1. Render crisp glyph mask bitmap
         val maskBitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ALPHA_8)
@@ -305,7 +318,7 @@ object ClockGlassRenderer {
             color = Color.WHITE
             alpha = 255
         }
-        maskCanvas.drawText(timeText, x, y, maskPaint)
+        drawTimeTextOnCanvas(maskCanvas, timeText, x, y, maskPaint, config, pass)
 
         // 2. Render slightly blurred edge field bitmap for smooth 3D bevel normals
         val edgeBitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ALPHA_8)
@@ -317,7 +330,7 @@ object ClockGlassRenderer {
         val edgePaint = Paint(maskPaint).apply {
             maskFilter = BlurMaskFilter(bevelBlurPx, BlurMaskFilter.Blur.NORMAL)
         }
-        edgeCanvas.drawText(timeText, x, y, edgePaint)
+        drawTimeTextOnCanvas(edgeCanvas, timeText, x, y, edgePaint, config, pass)
 
         // 3. Prepare lightly-frosted background bitmap (keeps refracted shapes crisp like iOS 26!)
         val amount = if (config.atmosphericDepthEnabled) config.atmosphericAmount.coerceIn(0f, 1f) else 0.35f
@@ -363,7 +376,7 @@ object ClockGlassRenderer {
                 color = Color.argb((overallAlpha * (config.edgeGlowIntensity * 55f).coerceAtMost(140f)).roundToInt(), 255, 255, 255)
                 maskFilter = BlurMaskFilter(config.edgeGlowIntensity * 5f * density, BlurMaskFilter.Blur.OUTER)
             }
-            canvas.drawText(timeText, x, y, glowPaint)
+            drawTimeTextOnCanvas(canvas, timeText, x, y, glowPaint, config, pass)
             canvas.restore()
         }
 
@@ -384,7 +397,8 @@ object ClockGlassRenderer {
         basePaint: Paint,
         config: WallpaperConfig,
         backgroundBitmap: Bitmap?,
-        overallAlpha: Int
+        overallAlpha: Int,
+        pass: ClockDrawPass = ClockDrawPass.ALL
     ) {
         val interiorLayer = canvas.saveLayer(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat(), null)
         canvas.save()
@@ -393,7 +407,7 @@ object ClockGlassRenderer {
             color = Color.WHITE
             alpha = overallAlpha
         }
-        canvas.drawText(timeText, x, y, maskPaint)
+        drawTimeTextOnCanvas(canvas, timeText, x, y, maskPaint, config, pass)
         canvas.restore()
 
         val srcInPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -429,8 +443,84 @@ object ClockGlassRenderer {
                 strokeJoin = Paint.Join.ROUND
                 color = Color.argb((overallAlpha * 0.85f).roundToInt(), 255, 255, 255)
             }
-            canvas.drawText(timeText, x, y, rimPaint)
+            drawTimeTextOnCanvas(canvas, timeText, x, y, rimPaint, config, pass)
             canvas.restore()
         }
+    }
+
+    private fun drawTimeTextOnCanvas(
+        canvas: Canvas,
+        timeText: String,
+        x: Float,
+        y: Float,
+        paint: Paint,
+        config: WallpaperConfig,
+        pass: ClockDrawPass
+    ) {
+        if (timeText.isEmpty()) return
+        val mode = config.depthMode
+        val drawHour = when (pass) {
+            ClockDrawPass.ALL -> true
+            ClockDrawPass.BACK_ONLY -> mode != "Hours Forward"
+            ClockDrawPass.FRONT_ONLY -> mode == "Hours Forward"
+        }
+        val drawMin = when (pass) {
+            ClockDrawPass.ALL -> true
+            ClockDrawPass.BACK_ONLY -> mode != "Minutes Forward"
+            ClockDrawPass.FRONT_ONLY -> mode == "Minutes Forward"
+        }
+
+        // Stacked HH/MM layout: Hour on top, Minute below
+        if (config.clockFormat == "HH/MM" && timeText.contains('/')) {
+            val parts = timeText.split('/', limit = 2)
+            val hourPart = parts.getOrElse(0) { "" }
+            val minPart = parts.getOrElse(1) { "" }
+            val lineStep = paint.textSize * config.clockLineSpacing
+            if (drawHour && hourPart.isNotEmpty()) {
+                canvas.drawText(hourPart, x, y, paint)
+            }
+            if (drawMin && minPart.isNotEmpty()) {
+                canvas.drawText(minPart, x, y + lineStep, paint)
+            }
+            return
+        }
+
+        // Full single-line fast path
+        if (drawHour && drawMin) {
+            canvas.drawText(timeText, x, y, paint)
+            return
+        }
+
+        // Split single-line into hour, separator, minute while preserving exact centered positions
+        val sepIndex = timeText.indexOfFirst { !it.isDigit() }
+        val (hourPart, sepPart, minPart) = if (sepIndex > 0) {
+            Triple(
+                timeText.substring(0, sepIndex),
+                timeText.substring(sepIndex, sepIndex + 1),
+                timeText.substring(sepIndex + 1)
+            )
+        } else if (timeText.length >= 4) {
+            Triple(timeText.substring(0, 2), "", timeText.substring(2))
+        } else {
+            Triple(timeText, "", "")
+        }
+
+        val totalW = paint.measureText(timeText)
+        val startX = x - totalW / 2f
+        val hourW = paint.measureText(hourPart)
+        val hourAndSepW = paint.measureText(hourPart + sepPart)
+
+        val prevAlign = paint.textAlign
+        paint.textAlign = Paint.Align.LEFT
+        if (drawHour && hourPart.isNotEmpty()) {
+            canvas.drawText(hourPart, startX, y, paint)
+        }
+        if (pass == ClockDrawPass.BACK_ONLY && sepPart.isNotEmpty()) {
+            canvas.drawText(sepPart, startX + hourW, y, paint)
+        }
+        if (drawMin && minPart.isNotEmpty()) {
+            canvas.drawText(minPart, startX + hourAndSepW, y, paint)
+        }
+        paint.textAlign = prevAlign
     }
 }
