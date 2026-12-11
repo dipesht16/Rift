@@ -241,15 +241,15 @@ private fun DepthXApp(onThemeChanged: (String) -> Unit) {
                 MaskEditorScreen(
                     originalImagePath = origPath,
                     initialMaskPath = studioData.foregroundImagePath,
-                    onApply = { refinedBytes ->
-                        scope.launch {
-                            val newMaskPath = FileManager.saveForegroundBytes(context, refinedBytes, "refined")
-                            if (editingProject == null) {
-                                FileManager.deleteImage(studioData.foregroundImagePath)
+                    onApply = { newMaskPath ->
+                        val oldFg = studioData.foregroundImagePath
+                        studioData = studioData.copy(foregroundImagePath = newMaskPath)
+                        if (editingProject == null) {
+                            scope.launch {
+                                FileManager.deleteImage(oldFg)
                             }
-                            studioData = studioData.copy(foregroundImagePath = newMaskPath)
-                            navController.popBackStack()
                         }
+                        navController.popBackStack()
                     },
                     onCancel = { navController.popBackStack() }
                 )

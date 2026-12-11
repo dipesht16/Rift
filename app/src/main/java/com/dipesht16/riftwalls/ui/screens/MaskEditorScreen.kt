@@ -51,6 +51,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,22 +85,24 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.itshedimisawi.vitro.glassBackdrop
-import io.github.itshedimisawi.vitro.rememberGlassBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.dipesht16.riftwalls.data.model.AppSettings
+import com.dipesht16.riftwalls.data.service.FileManager
 import com.dipesht16.riftwalls.ui.components.AuroraMeshBackground
 import com.dipesht16.riftwalls.ui.components.LiquidGlassAlertDialog
 import com.dipesht16.riftwalls.ui.components.LiquidGlassIconButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassLoadingCard
 import com.dipesht16.riftwalls.ui.components.LiquidGlassPillBar
 import com.dipesht16.riftwalls.ui.components.LiquidGlassSliderTrack
-import com.dipesht16.riftwalls.ui.components.bitChordGlass
-import com.dipesht16.riftwalls.ui.components.liquidGlassSurface
+import com.dipesht16.riftwalls.ui.components.LocalAppBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassEnabled
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassOpticalLens
+import com.dipesht16.riftwalls.ui.components.liquidGlass
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -113,15 +116,16 @@ data class DrawingStroke(
 fun MaskEditorScreen(
     originalImagePath: String,
     initialMaskPath: String?,
-    onApply: (ByteArray) -> Unit,
+    onApply: (String) -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val useOpticalLens = remember { AppSettings.load(context).liquidGlassLens }
-    val backdrop = rememberGlassBackdrop()
+    val appSettings = remember { AppSettings.load(context) }
+    val useOpticalLens = appSettings.liquidGlassLens
+    val backdrop = rememberLayerBackdrop()
 
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var maskBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -182,13 +186,14 @@ fun MaskEditorScreen(
         val origImageBitmap = remember(orig) { orig.asImageBitmap() }
         val maskImageBitmap = remember(maskBitmap) { maskBitmap?.asImageBitmap() }
 
+        CompositionLocalProvider(
+            LocalAppBackdrop provides backdrop,
+            LocalLiquidGlassEnabled provides !appSettings.reduceDynamicBlur,
+            LocalLiquidGlassOpticalLens provides useOpticalLens
+        ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .glassBackdrop(backdrop)
-            ) {
-                AuroraMeshBackground()
+            AuroraMeshBackground(modifier = Modifier.layerBackdrop(backdrop))
+            Box(modifier = Modifier.fillMaxSize()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -380,7 +385,7 @@ fun MaskEditorScreen(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(top = 12.dp, end = 28.dp)
-                            .bitChordGlass(
+                            .liquidGlass(
                                 backdrop = backdrop,
                                 shape = RoundedCornerShape(20.dp),
                                 useOpticalLens = useOpticalLens
@@ -419,7 +424,7 @@ fun MaskEditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .bitChordGlass(
+                        .liquidGlass(
                             backdrop = backdrop,
                             shape = panelShape,
                             useOpticalLens = useOpticalLens
@@ -573,15 +578,17 @@ fun MaskEditorScreen(
                             val currentOrig = originalBitmap ?: return@IconButton
                             isGenerating = true
                             scope.launch {
-                                val bytes = generateCutoutPng(
+                                val resultBitmap = generateCutoutBitmap(
                                     original = currentOrig,
                                     initialMask = maskBitmap,
                                     strokes = strokes.toList(),
                                     viewWidth = canvasWidthPx,
                                     viewHeight = canvasHeightPx
                                 )
+                                val savedPath = FileManager.saveForegroundBitmap(context, resultBitmap, "refined")
+                                resultBitmap.recycle()
                                 isGenerating = false
-                                onApply(bytes)
+                                onApply(savedPath)
                             }
                         },
                         modifier = Modifier.size(34.dp)
@@ -610,6 +617,7 @@ fun MaskEditorScreen(
                     )
                 }
             }
+        }
         }
     }
 
@@ -676,7 +684,7 @@ private fun MaskModeButton(
 ) {
     Row(
         modifier = modifier
-            .liquidGlassSurface(shape = RoundedCornerShape(18.dp), isSelected = isActive)
+            .liquidGlass(shape = RoundedCornerShape(18.dp), isSelected = isActive)
             .clickable { onClick() }
             .padding(vertical = 11.dp, horizontal = 6.dp),
         horizontalArrangement = Arrangement.Center,
@@ -699,15 +707,23 @@ private fun MaskModeButton(
     }
 }
 
-private suspend fun generateCutoutPng(
+private suspend fun generateCutoutBitmap(
     original: Bitmap,
     initialMask: Bitmap?,
     strokes: List<DrawingStroke>,
     viewWidth: Float,
     viewHeight: Float
-): ByteArray = withContext(Dispatchers.Default) {
-    val w = original.width
-    val h = original.height
+): Bitmap = withContext(Dispatchers.Default) {
+    val maxDim = 1440
+    val srcW = original.width
+    val srcH = original.height
+    val downscale = if (srcW > maxDim || srcH > maxDim) {
+        maxDim.toFloat() / maxOf(srcW, srcH).toFloat()
+    } else {
+        1f
+    }
+    val w = (srcW * downscale).toInt().coerceAtLeast(1)
+    val h = (srcH * downscale).toInt().coerceAtLeast(1)
     val scaleX = w.toFloat() / viewWidth.coerceAtLeast(1f)
     val scaleY = h.toFloat() / viewHeight.coerceAtLeast(1f)
 
@@ -721,7 +737,7 @@ private suspend fun generateCutoutPng(
             initialMask,
             Rect(0, 0, initialMask.width, initialMask.height),
             Rect(0, 0, w, h),
-            null
+            Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         )
     }
 
@@ -747,20 +763,16 @@ private suspend fun generateCutoutPng(
         canvas.drawPath(path, paint)
     }
 
-    val compositePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val compositePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
     }
     canvas.drawBitmap(
         original,
-        Rect(0, 0, w, h),
+        Rect(0, 0, srcW, srcH),
         Rect(0, 0, w, h),
         compositePaint
     )
 
     canvas.restoreToCount(layerCount)
-
-    val out = ByteArrayOutputStream()
-    resultBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-    resultBitmap.recycle()
-    out.toByteArray()
+    resultBitmap
 }
