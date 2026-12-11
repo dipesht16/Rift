@@ -6,6 +6,9 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -58,6 +61,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.CollectionsBookmark
@@ -92,7 +96,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -113,16 +117,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -136,6 +148,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.dipesht16.riftwalls.BuildConfig
+import com.dipesht16.riftwalls.R
 import com.dipesht16.riftwalls.data.model.AppSettings
 import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import com.dipesht16.riftwalls.data.model.WallpaperData
@@ -151,23 +164,29 @@ import com.dipesht16.riftwalls.ui.components.FrostedActionButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassAlertDialog
 import com.dipesht16.riftwalls.ui.components.LiquidGlassIconButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassLoadingCard
-import com.dipesht16.riftwalls.ui.components.LocalVitroBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalAppBackdrop
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassEnabled
+import com.dipesht16.riftwalls.ui.components.LocalLiquidGlassOpticalLens
 import com.dipesht16.riftwalls.ui.components.ProjectCard
 import com.dipesht16.riftwalls.ui.components.WallpaperPreview
 import com.dipesht16.riftwalls.ui.components.WallpaperSkeletonCard
-import com.dipesht16.riftwalls.ui.components.bitChordGlass
 import com.dipesht16.riftwalls.ui.components.formatPreviewClock
 import com.dipesht16.riftwalls.ui.components.getRealScreenAspectRatio
-import com.dipesht16.riftwalls.ui.components.liquidGlassSurface
+import com.dipesht16.riftwalls.ui.components.isLiquidGlassSupported
+import com.dipesht16.riftwalls.ui.components.liquidGlass
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import com.dipesht16.riftwalls.ui.theme.FontHelper
-import io.github.itshedimisawi.vitro.glassBackdrop
-import io.github.itshedimisawi.vitro.rememberGlassBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.highlight.Highlight
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
 fun HomeScreen(
     refreshSignal: Int,
@@ -180,7 +199,8 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val repo = remember { ProjectRepository(context) }
     val snackbarHostState = remember { SnackbarHostState() }
-    val backdrop = rememberGlassBackdrop()
+    val appSettings = remember { AppSettings.load(context) }
+    val backdrop = rememberLayerBackdrop()
 
     val exploreGridState = rememberLazyGridState()
     val collectionGridState = rememberLazyGridState()
@@ -198,10 +218,9 @@ fun HomeScreen(
         2 -> favoritesGridState
         else -> savedGridState
     }
-    val isNavCollapsed by remember(homeTab) {
-        derivedStateOf {
-            activeGridState.firstVisibleItemIndex > 0 || activeGridState.firstVisibleItemScrollOffset > 36
-        }
+    val navScrollConnection = rememberFloatingNavScrollConnection()
+    LaunchedEffect(homeTab) {
+        navScrollConnection.expand()
     }
 
     var catalogResponse by remember { mutableStateOf<RemoteCatalogResponse?>(null) }
@@ -212,6 +231,7 @@ fun HomeScreen(
     var previewSheetState by remember { mutableStateOf<Triple<RemoteWallpaperItem, WallpaperData, WallpaperConfig>?>(null) }
     var sortMode by remember { mutableStateOf("recent") } // "recent" | "name"
     var showSortMenu by remember { mutableStateOf(false) }
+    var sortMenuAnchor by remember { mutableStateOf(Offset.Zero) }
     var deleteTarget by remember { mutableStateOf<WallpaperProject?>(null) }
     var projectMenuTarget by remember { mutableStateOf<Pair<WallpaperProject, Offset>?>(null) }
     var publishTarget by remember { mutableStateOf<WallpaperProject?>(null) }
@@ -287,23 +307,32 @@ fun HomeScreen(
         }
     }
 
-    CompositionLocalProvider(LocalVitroBackdrop provides backdrop) {
+    CompositionLocalProvider(
+        LocalAppBackdrop provides backdrop,
+        LocalLiquidGlassEnabled provides !appSettings.reduceDynamicBlur,
+        LocalLiquidGlassOpticalLens provides appSettings.liquidGlassLens
+    ) {
         Scaffold(
             containerColor = AppColors.PrimaryBg,
             snackbarHost = { SnackbarHost(snackbarHostState) }
         ) { _ ->
-            Box(modifier = Modifier.fillMaxSize()) {
-                // Capture background + grids in glassBackdrop; floating glass bars sit outside it
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(navScrollConnection)
+            ) {
+                // Capture background + grids in layerBackdrop; floating glass bars sit outside it
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .glassBackdrop(backdrop)
+                        .layerBackdrop(backdrop)
                 ) {
                     AuroraMeshBackground()
 
                     val allWallpapers = catalogResponse?.wallpapers.orEmpty()
                     val baseUrl = catalogResponse?.baseUrl.orEmpty()
 
+                    CompositionLocalProvider(LocalAppBackdrop provides null) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -386,7 +415,7 @@ fun HomeScreen(
                                         Row(
                                             modifier = Modifier
                                                 .height(34.dp)
-                                                .liquidGlassSurface(shape = RoundedCornerShape(50))
+                                                .liquidGlass(shape = RoundedCornerShape(50))
                                                 .clickable {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     openedCollection = null
@@ -484,35 +513,22 @@ fun HomeScreen(
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Medium
                                             )
-                                            Box {
-                                                IconButton(onClick = { showSortMenu = true }) {
-                                                    Icon(
-                                                        imageVector = Icons.AutoMirrored.Rounded.Sort,
-                                                        contentDescription = "Sort",
-                                                        tint = AppColors.TextSecondary,
-                                                        modifier = Modifier.size(20.dp)
+                                            IconButton(
+                                                onClick = { showSortMenu = true },
+                                                modifier = Modifier.onGloballyPositioned { coords ->
+                                                    val pos = coords.positionInRoot()
+                                                    sortMenuAnchor = Offset(
+                                                        x = pos.x + coords.size.width.toFloat(),
+                                                        y = pos.y + coords.size.height.toFloat()
                                                     )
                                                 }
-                                                DropdownMenu(
-                                                    expanded = showSortMenu,
-                                                    onDismissRequest = { showSortMenu = false },
-                                                    containerColor = AppColors.DialogBg
-                                                ) {
-                                                    DropdownMenuItem(
-                                                        text = { Text("Recent", color = AppColors.TextPrimary) },
-                                                        onClick = {
-                                                            sortMode = "recent"
-                                                            showSortMenu = false
-                                                        }
-                                                    )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Name", color = AppColors.TextPrimary) },
-                                                        onClick = {
-                                                            sortMode = "name"
-                                                            showSortMenu = false
-                                                        }
-                                                    )
-                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                                    contentDescription = "Sort",
+                                                    tint = AppColors.TextSecondary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
                                             }
                                         }
 
@@ -540,6 +556,7 @@ fun HomeScreen(
                             }
                         }
                     }
+                    }
                 }
 
                 // Consistent Liquid Glass Top Header
@@ -553,14 +570,13 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val headerFont = remember { FontHelper.getComposeFontFamily(context, "Syne") }
+                    val headerFont = remember { FontFamily(Font(R.font.party_confetti)) }
                     Text(
                         text = "Rift Walls",
                         color = AppColors.TextPrimary,
                         fontFamily = headerFont,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 0.5.sp
+                        fontSize = 26.sp,
+                        letterSpacing = 0.6.sp
                     )
                     LiquidGlassIconButton(
                         icon = Icons.Rounded.Settings,
@@ -593,7 +609,7 @@ fun HomeScreen(
                     )
                 }
 
-                // Floating 4-Tab Vitro Liquid Glass Bottom Navigation Bar
+                // Floating 4-Tab Liquid Glass Bottom Navigation Bar (BitChord SharedTransition morph)
                 val navItems = remember {
                     listOf(
                         Triple(0, Icons.Rounded.GridView, "Explore"),
@@ -603,14 +619,19 @@ fun HomeScreen(
                     )
                 }
 
-                AnimatedContent(
-                    targetState = isNavCollapsed,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
+                SharedTransitionLayout(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    label = "LiquidGlassNavBar"
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                AnimatedContent(
+                    targetState = navScrollConnection.isCollapsed,
+                    transitionSpec = {
+                        fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) togetherWith
+                            fadeOut(spring(stiffness = Spring.StiffnessMediumLow))
+                    },
+                    label = "FloatingTabBarMorph"
                 ) { collapsed ->
                     val navDensity = LocalDensity.current
                     val tabBounds = remember(collapsed) { mutableStateMapOf<Int, Pair<Float, Float>>() }
@@ -690,16 +711,36 @@ fun HomeScreen(
                         ),
                         label = "navPillHopY"
                     )
+                    val rawStretch = if (hasMeasuredBounds) {
+                        val velRatio = (abs(pillTargetX - animatedPillX) / with(navDensity) { 120.dp.toPx() }).coerceIn(0f, 0.16f)
+                        (velRatio + if (isDraggingPill) 0.05f else 0f).coerceIn(0f, 0.16f)
+                    } else {
+                        0f
+                    }
+                    val animatedStretch by animateFloatAsState(
+                        targetValue = rawStretch,
+                        animationSpec = spring(
+                            dampingRatio = 0.70f,
+                            stiffness = 280f
+                        ),
+                        label = "navPillStretch"
+                    )
 
                     if (!collapsed) {
+                        val useGlassPill = LocalLiquidGlassEnabled.current && isLiquidGlassSupported()
                         Box(
                             modifier = Modifier
+                                .sharedBounds(
+                                    sharedContentState = rememberSharedContentState(key = "nav_bar_shell"),
+                                    animatedVisibilityScope = this@AnimatedContent,
+                                    resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds
+                                )
                                 .fillMaxWidth()
                                 .height(64.dp)
-                                .bitChordGlass(
+                                .liquidGlass(
                                     backdrop = backdrop,
                                     shape = RoundedCornerShape(50),
-                                    useOpticalLens = true,
+                                    useOpticalLens = appSettings.liquidGlassLens,
                                     surfaceAlpha = 0.16f
                                 )
                                 .clip(RoundedCornerShape(50))
@@ -732,28 +773,57 @@ fun HomeScreen(
                                 val displayX = if (isDraggingPill) pillTargetX else animatedPillX
                                 Box(
                                     modifier = Modifier
-                                        .offset { IntOffset(displayX.roundToInt(), pillHopY.roundToInt()) }
+                                        .offset { IntOffset(displayX.roundToInt(), 0) }
                                         .width(with(navDensity) { animatedPillWidth.toDp() })
                                         .fillMaxHeight()
-                                        .scale(pillScale)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.24f),
-                                                    Color.White.copy(alpha = 0.09f)
+                                        .graphicsLayer {
+                                            scaleX = pillScale * (1f + animatedStretch)
+                                            scaleY = pillScale * (1f - animatedStretch * 0.5f)
+                                            translationY = pillHopY
+                                        }
+                                        .then(
+                                            if (useGlassPill) {
+                                                Modifier.drawBackdrop(
+                                                    backdrop = backdrop,
+                                                    shape = { RoundedCornerShape(50) },
+                                                    effects = {
+                                                        vibrancy()
+                                                        if (useOpticalLens) {
+                                                            lens(
+                                                                refractionHeight = 6.dp.toPx(),
+                                                                refractionAmount = 10.dp.toPx(),
+                                                                depthEffect = true,
+                                                                chromaticAberration = true
+                                                            )
+                                                        }
+                                                    },
+                                                    highlight = { Highlight.Default },
+                                                    onDrawSurface = {
+                                                        drawRect(Color.White.copy(alpha = 0.16f))
+                                                    }
                                                 )
-                                            ),
-                                            RoundedCornerShape(50)
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            brush = Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.55f),
-                                                    Color.White.copy(alpha = 0.15f)
-                                                )
-                                            ),
-                                            shape = RoundedCornerShape(50)
+                                            } else {
+                                                Modifier
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            listOf(
+                                                                Color.White.copy(alpha = 0.24f),
+                                                                Color.White.copy(alpha = 0.09f)
+                                                            )
+                                                        ),
+                                                        RoundedCornerShape(50)
+                                                    )
+                                                    .border(
+                                                        width = 1.dp,
+                                                        brush = Brush.verticalGradient(
+                                                            listOf(
+                                                                Color.White.copy(alpha = 0.55f),
+                                                                Color.White.copy(alpha = 0.15f)
+                                                            )
+                                                        ),
+                                                        shape = RoundedCornerShape(50)
+                                                    )
+                                            }
                                         )
                                 )
                             }
@@ -785,7 +855,16 @@ fun HomeScreen(
                                             imageVector = icon,
                                             contentDescription = label,
                                             tint = if (selected) AppColors.TextPrimary else AppColors.TextSecondary,
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier
+                                                .then(
+                                                    if (selected) {
+                                                        Modifier.sharedElement(
+                                                            sharedContentState = rememberSharedContentState(key = "active_tab_icon"),
+                                                            animatedVisibilityScope = this@AnimatedContent
+                                                        )
+                                                    } else Modifier
+                                                )
+                                                .size(20.dp)
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
@@ -801,106 +880,45 @@ fun HomeScreen(
                             }
                         }
                     } else {
-                        // Compact Scrolled Nav Bar + Instant Scroll-To-Top Up Arrow on the side
+                        // Collapsed bar: single active-tab pill + Scroll-To-Top action button
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val activeItem = navItems[homeTab]
                             Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .height(54.dp)
-                                    .bitChordGlass(
+                                    .sharedBounds(
+                                        sharedContentState = rememberSharedContentState(key = "nav_bar_shell"),
+                                        animatedVisibilityScope = this@AnimatedContent,
+                                        resizeMode = SharedTransitionScope.ResizeMode.RemeasureToBounds
+                                    )
+                                    .size(54.dp)
+                                    .liquidGlass(
                                         backdrop = backdrop,
-                                        shape = RoundedCornerShape(50),
-                                        useOpticalLens = true,
+                                        shape = CircleShape,
+                                        useOpticalLens = appSettings.liquidGlassLens,
                                         surfaceAlpha = 0.16f
                                     )
-                                    .clip(RoundedCornerShape(50))
-                                    .pointerInput(navItems.size) {
-                                        detectHorizontalDragGestures(
-                                            onDragStart = { startOffset ->
-                                                isDraggingPill = true
-                                                dragPillCenterX = startOffset.x
-                                            },
-                                            onHorizontalDrag = { change, _ ->
-                                                change.consume()
-                                                dragPillCenterX = change.position.x
-                                                val nearest = tabBounds.entries.minByOrNull { (_, bounds) ->
-                                                    val center = bounds.first + bounds.second / 2f
-                                                    abs(center - dragPillCenterX)
-                                                }?.key
-                                                if (nearest != null && nearest != homeTab) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    if (nearest != 1) openedCollection = null
-                                                    homeTab = nearest
-                                                }
-                                            },
-                                            onDragEnd = { isDraggingPill = false },
-                                            onDragCancel = { isDraggingPill = false }
-                                        )
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        navScrollConnection.expand()
                                     }
-                                    .padding(5.dp)
                             ) {
-                                if (animatedPillWidth > 0f) {
-                                    val displayX = if (isDraggingPill) pillTargetX else animatedPillX
-                                    Box(
-                                        modifier = Modifier
-                                            .offset { IntOffset(displayX.roundToInt(), pillHopY.roundToInt()) }
-                                            .width(with(navDensity) { animatedPillWidth.toDp() })
-                                            .fillMaxHeight()
-                                            .scale(pillScale)
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    listOf(
-                                                        Color.White.copy(alpha = 0.24f),
-                                                        Color.White.copy(alpha = 0.09f)
-                                                    )
-                                                ),
-                                                CircleShape
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                brush = Brush.verticalGradient(
-                                                    listOf(
-                                                        Color.White.copy(alpha = 0.55f),
-                                                        Color.White.copy(alpha = 0.15f)
-                                                    )
-                                                ),
-                                                shape = CircleShape
-                                            )
-                                    )
-                                }
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    navItems.forEach { (idx, icon, label) ->
-                                        val selected = homeTab == idx
-                                        Box(
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .onPlaced { coords ->
-                                                    tabBounds[idx] = coords.positionInParent().x to coords.size.width.toFloat()
-                                                }
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    if (idx != 1) openedCollection = null
-                                                    homeTab = idx
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = label,
-                                                tint = if (selected) AppColors.TextPrimary else AppColors.TextSecondary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                                Icon(
+                                    imageVector = activeItem.second,
+                                    contentDescription = activeItem.third,
+                                    tint = AppColors.TextPrimary,
+                                    modifier = Modifier
+                                        .sharedElement(
+                                            sharedContentState = rememberSharedContentState(key = "active_tab_icon"),
+                                            animatedVisibilityScope = this@AnimatedContent
+                                        )
+                                        .size(22.dp)
+                                )
                             }
 
                             // Instant Scroll-To-Top Up Arrow
@@ -908,15 +926,16 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(54.dp)
-                                    .bitChordGlass(
+                                    .liquidGlass(
                                         backdrop = backdrop,
                                         shape = CircleShape,
-                                        useOpticalLens = true,
+                                        useOpticalLens = appSettings.liquidGlassLens,
                                         surfaceAlpha = 0.16f
                                     )
                                     .clip(CircleShape)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        navScrollConnection.expand()
                                         scope.launch { activeGridState.scrollToItem(0) }
                                     }
                             ) {
@@ -929,6 +948,7 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
                 }
 
                 val activeLoadingMessage = publishingStatus ?: downloadingPresetName?.let { "Loading $it..." }
@@ -1022,7 +1042,7 @@ fun HomeScreen(
                                             ambientColor = Color.Black.copy(alpha = 0.45f),
                                             spotColor = Color.Black.copy(alpha = 0.45f)
                                         )
-                                        .bitChordGlass(
+                                        .liquidGlass(
                                             backdrop = backdrop,
                                             shape = menuShape,
                                             useOpticalLens = false,
@@ -1113,6 +1133,126 @@ fun HomeScreen(
                         }
                     }
                 }
+
+                AnimatedVisibility(
+                    visible = showSortMenu,
+                    enter = fadeIn(tween(260, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(200, easing = FastOutSlowInEasing))
+                ) {
+                    BackHandler(enabled = showSortMenu) { showSortMenu = false }
+                    val sortDensity = LocalDensity.current
+                    val sortMenuShape = RoundedCornerShape(20.dp)
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.24f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { showSortMenu = false }
+                    ) {
+                        val menuWidthPx = with(sortDensity) { 170.dp.toPx() }
+                        val menuHeightPx = with(sortDensity) { 110.dp.toPx() }
+                        val marginPx = with(sortDensity) { 12.dp.toPx() }
+                        val gapPx = with(sortDensity) { 4.dp.toPx() }
+                        val maxW = constraints.maxWidth.toFloat()
+                        val maxH = constraints.maxHeight.toFloat()
+                        val posX = (sortMenuAnchor.x - menuWidthPx).coerceIn(
+                            marginPx,
+                            (maxW - menuWidthPx - marginPx).coerceAtLeast(marginPx)
+                        )
+                        val posY = (sortMenuAnchor.y + gapPx).coerceIn(
+                            marginPx,
+                            (maxH - menuHeightPx - marginPx).coerceAtLeast(marginPx)
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(posX.roundToInt(), posY.roundToInt()) }
+                                .width(170.dp)
+                                .animateEnterExit(
+                                    enter = fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                                        expandVertically(
+                                            animationSpec = tween(300, easing = FastOutSlowInEasing),
+                                            expandFrom = Alignment.Top
+                                        ) +
+                                        scaleIn(
+                                            initialScale = 0.92f,
+                                            transformOrigin = TransformOrigin(0.9f, 0f),
+                                            animationSpec = tween(280, easing = FastOutSlowInEasing)
+                                        ),
+                                    exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                        shrinkVertically(
+                                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                            shrinkTowards = Alignment.Top
+                                        ) +
+                                        scaleOut(
+                                            targetScale = 0.94f,
+                                            transformOrigin = TransformOrigin(0.9f, 0f),
+                                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                                        )
+                                )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .shadow(
+                                        elevation = 18.dp,
+                                        shape = sortMenuShape,
+                                        ambientColor = Color.Black.copy(alpha = 0.45f),
+                                        spotColor = Color.Black.copy(alpha = 0.45f)
+                                    )
+                                    .liquidGlass(
+                                        backdrop = backdrop,
+                                        shape = sortMenuShape,
+                                        useOpticalLens = false,
+                                        surfaceAlpha = 0.72f
+                                    )
+                                    .background(
+                                        color = Color(0xFF0D0E14).copy(alpha = 0.46f),
+                                        shape = sortMenuShape
+                                    )
+                                    .border(
+                                        width = 1.2.dp,
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.78f),
+                                                Color.White.copy(alpha = 0.18f),
+                                                Color.White.copy(alpha = 0.14f),
+                                                Color.White.copy(alpha = 0.55f)
+                                            )
+                                        ),
+                                        shape = sortMenuShape
+                                    )
+                                    .clip(sortMenuShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {}
+                                    .padding(vertical = 6.dp)
+                            ) {
+                                ProjectDropdownItem(
+                                    label = "Recent",
+                                    icon = if (sortMode == "recent") Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Sort
+                                ) {
+                                    sortMode = "recent"
+                                    showSortMenu = false
+                                }
+                                HorizontalDivider(
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                                )
+                                ProjectDropdownItem(
+                                    label = "Name",
+                                    icon = if (sortMode == "name") Icons.Rounded.Check else Icons.AutoMirrored.Rounded.Sort
+                                ) {
+                                    sortMode = "name"
+                                    showSortMenu = false
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1136,7 +1276,7 @@ fun HomeScreen(
             dragHandle = null,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
-            CompositionLocalProvider(LocalVitroBackdrop provides null) {
+            CompositionLocalProvider(LocalAppBackdrop provides null) {
                 Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1165,7 +1305,7 @@ fun HomeScreen(
                             modifier = Modifier
                                 .padding(end = 8.dp)
                                 .size(42.dp)
-                                .liquidGlassSurface(shape = CircleShape)
+                                .liquidGlass(shape = CircleShape)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     deleteCatalogTarget = item
@@ -1183,7 +1323,7 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .liquidGlassSurface(shape = CircleShape)
+                            .liquidGlass(shape = CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 previewSheetState = null
@@ -1229,7 +1369,7 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(52.dp)
-                            .liquidGlassSurface(
+                            .liquidGlass(
                                 shape = RoundedCornerShape(50),
                                 isSelected = false
                             )
@@ -1326,7 +1466,15 @@ fun HomeScreen(
             var tokenInput by remember(target.id) {
                 mutableStateOf(GitHubCatalogPublisher.getSavedToken(context))
             }
-            val quickCategories = listOf("Featured", "Nature", "Minimal", "Abstract", "AMOLED")
+            var showTokenField by remember(target.id) { mutableStateOf(tokenInput.isBlank()) }
+            val quickCategories = remember(catalogResponse) {
+                val remoteCats = catalogResponse?.wallpapers
+                    ?.map { it.category.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
+                (remoteCats + listOf("Featured", "Nature", "Minimal", "Abstract", "AMOLED"))
+                    .distinctBy { it.lowercase() }
+            }
 
             LiquidGlassAlertDialog(
                 onDismissRequest = { publishTarget = null },
@@ -1393,20 +1541,49 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        OutlinedTextField(
-                            value = tokenInput,
-                            onValueChange = { tokenInput = it },
-                            label = { Text("GitHub PAT (repo scope)") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = AppColors.TextPrimary,
-                                unfocusedTextColor = AppColors.TextPrimary,
-                                focusedBorderColor = AppColors.AccentGold,
-                                unfocusedBorderColor = AppColors.BorderDark
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        if (!showTokenField && tokenInput.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "GitHub Token: Saved \u2713",
+                                    color = AppColors.AccentGold,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Change",
+                                    color = AppColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showTokenField = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = tokenInput,
+                                onValueChange = { tokenInput = it },
+                                label = { Text("GitHub Catalog Token (saved on device)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = AppColors.TextPrimary,
+                                    unfocusedTextColor = AppColors.TextPrimary,
+                                    focusedBorderColor = AppColors.AccentGold,
+                                    unfocusedBorderColor = AppColors.BorderDark
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 },
                 confirmButton = {
@@ -1571,7 +1748,7 @@ private fun RemoteGridContent(
                 Spacer(modifier = Modifier.height(12.dp))
                 Box(
                     modifier = Modifier
-                        .liquidGlassSurface(shape = RoundedCornerShape(50), isSelected = true)
+                        .liquidGlass(shape = RoundedCornerShape(50), isSelected = true)
                         .clickable(onClick = onRetry)
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
@@ -1618,7 +1795,7 @@ private fun CollectionGroupCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlassSurface(shape = shape)
+            .liquidGlass(shape = shape)
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -1836,7 +2013,7 @@ private fun RemoteWallpaperCard(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(screenRatio)
-            .liquidGlassSurface(shape = shape)
+            .liquidGlass(shape = shape)
             .clip(shape)
             .clickable(onClick = onClick)
     ) {
@@ -1900,4 +2077,51 @@ private fun ProjectDropdownItem(
             modifier = Modifier.size(18.dp)
         )
     }
+}
+
+@Stable
+class FloatingNavScrollConnection(
+    private val scrollThresholdPx: Float
+) : NestedScrollConnection {
+
+    var isCollapsed by mutableStateOf(false)
+        private set
+
+    private var accumulatedScroll = 0f
+
+    fun expand() {
+        isCollapsed = false
+        accumulatedScroll = 0f
+    }
+
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource
+    ): Offset {
+        val dy = consumed.y
+        if (dy == 0f) return Offset.Zero
+
+        if ((dy < 0f && accumulatedScroll > 0f) || (dy > 0f && accumulatedScroll < 0f)) {
+            accumulatedScroll = 0f
+        }
+
+        accumulatedScroll += dy
+
+        if (accumulatedScroll < -scrollThresholdPx && !isCollapsed) {
+            isCollapsed = true
+            accumulatedScroll = 0f
+        } else if (accumulatedScroll > scrollThresholdPx && isCollapsed) {
+            isCollapsed = false
+            accumulatedScroll = 0f
+        }
+
+        return Offset.Zero
+    }
+}
+
+@Composable
+fun rememberFloatingNavScrollConnection(): FloatingNavScrollConnection {
+    val thresholdPx = with(LocalDensity.current) { 28.dp.toPx() }
+    return remember(thresholdPx) { FloatingNavScrollConnection(thresholdPx) }
 }
