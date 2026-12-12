@@ -105,29 +105,10 @@ private fun DepthXApp(onThemeChanged: (String) -> Unit) {
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
     var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
     var updateError by remember { mutableStateOf<String?>(null) }
-    var pendingApkFile by remember { mutableStateOf<java.io.File?>(null) }
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(Unit) {
         pendingUpdate = AppUpdater.checkForUpdate(context)
-    }
-
-    DisposableEffect(lifecycleOwner, pendingApkFile) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val apk = pendingApkFile
-                if (apk != null && apk.exists() && AppUpdater.canInstallPackages(context)) {
-                    pendingApkFile = null
-                    pendingUpdate = null
-                    AppUpdater.launchApkInstaller(context, apk)
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -268,33 +249,16 @@ private fun DepthXApp(onThemeChanged: (String) -> Unit) {
         pendingUpdate?.let { info ->
             AppUpdateDialog(
                 info = info,
-                isDownloading = isDownloadingUpdate,
-                downloadProgress = updateDownloadProgress,
                 errorMessage = updateError,
                 onInstallClick = {
-                    if (isDownloadingUpdate) return@AppUpdateDialog
                     updateError = null
-                    isDownloadingUpdate = true
-                    updateDownloadProgress = 0f
-                    scope.launch {
-                        try {
-                            val apkFile = AppUpdater.downloadApk(
-                                context = context,
-                                info = info,
-                                onProgress = { updateDownloadProgress = it }
-                            )
-                            isDownloadingUpdate = false
-                            if (AppUpdater.canInstallPackages(context)) {
-                                pendingUpdate = null
-                                AppUpdater.launchApkInstaller(context, apkFile)
-                            } else {
-                                pendingApkFile = apkFile
-                                context.startActivity(AppUpdater.buildUnknownSourcesIntent(context))
-                            }
-                        } catch (e: Exception) {
-                            isDownloadingUpdate = false
-                            updateError = e.message ?: "Update download failed."
+                    try {
+                        AppUpdater.openUpdateInBrowser(context, info)
+                        if (!info.forceUpdate) {
+                            pendingUpdate = null
                         }
+                    } catch (e: Exception) {
+                        updateError = e.message ?: "Unable to open browser."
                     }
                 },
                 onDismiss = { pendingUpdate = null }
