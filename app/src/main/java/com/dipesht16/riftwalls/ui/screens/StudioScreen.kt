@@ -102,6 +102,7 @@ import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import com.dipesht16.riftwalls.data.model.WallpaperData
 import com.dipesht16.riftwalls.data.model.WallpaperProject
 import com.dipesht16.riftwalls.data.repository.ProjectRepository
+import com.dipesht16.riftwalls.data.service.BatteryOptimizationHelper
 import com.dipesht16.riftwalls.data.service.FileManager
 import com.dipesht16.riftwalls.data.service.SegmentationService
 import com.dipesht16.riftwalls.service.DepthWallpaperService
@@ -159,11 +160,19 @@ fun StudioScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+    var isDownloadingModel by remember { mutableStateOf(false) }
     var loadingText by remember { mutableStateOf("Loading image...") }
     var showNoSubjectDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showBatteryOptDialog by remember { mutableStateOf(false) }
     var selectedTabIndex by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        SegmentationService.ensureModelDownloaded(context) { downloading ->
+            isDownloadingModel = downloading
+        }
+    }
     val initialData = remember { wallpaperData }
     val initialConfig = remember { wallpaperConfig }
     val hasUnsavedChanges = wallpaperData != initialData || wallpaperConfig != initialConfig
@@ -294,8 +303,7 @@ fun StudioScreen(
         }
     }
 
-    fun applyWallpaper() {
-        if (!hasImage || isLoading) return
+    fun launchWallpaperPicker() {
         scope.launch {
             isLoading = true
             loadingText = "Applying wallpaper..."
@@ -323,10 +331,19 @@ fun StudioScreen(
             }
             isLoading = false
             if (launched) {
-                snackbarHostState.showSnackbar("Wallpaper config saved! Select \"Depth Wallpaper\" in the system picker.")
+                snackbarHostState.showSnackbar("Wallpaper config saved! Select \"Rift\" in the system picker.")
             } else {
                 snackbarHostState.showSnackbar("Failed to launch wallpaper picker")
             }
+        }
+    }
+
+    fun applyWallpaper() {
+        if (!hasImage || isLoading) return
+        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)) {
+            showBatteryOptDialog = true
+        } else {
+            launchWallpaperPicker()
         }
     }
 
@@ -576,6 +593,32 @@ fun StudioScreen(
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Text(loadingText, color = Color.White, fontWeight = FontWeight.Bold)
                             }
+                        }
+                    } else if (isDownloadingModel) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp)
+                                .liquidGlass(
+                                    backdrop = backdrop,
+                                    shape = RoundedCornerShape(50),
+                                    useOpticalLens = appSettings.liquidGlassLens
+                                )
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = AppColors.AccentGold,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Installing image models...",
+                                color = AppColors.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -899,6 +942,47 @@ fun StudioScreen(
             dismissButton = {
                 TextButton(onClick = { showResetDialog = false }) {
                     Text("Cancel", color = AppColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showBatteryOptDialog) {
+        LiquidGlassAlertDialog(
+            onDismissRequest = { showBatteryOptDialog = false },
+            title = {
+                Text(
+                    "Allow Unrestricted Battery",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    "To prevent your device from pausing the live wallpaper clock in the background, allow Rift to run without battery restrictions.",
+                    color = AppColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBatteryOptDialog = false
+                        BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                        launchWallpaperPicker()
+                    }
+                ) {
+                    Text("Allow", color = AppColors.AccentGold, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showBatteryOptDialog = false
+                        launchWallpaperPicker()
+                    }
+                ) {
+                    Text("Later", color = AppColors.TextSecondary)
                 }
             }
         )

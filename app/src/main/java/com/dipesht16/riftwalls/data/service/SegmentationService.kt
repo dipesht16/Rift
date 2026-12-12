@@ -3,12 +3,19 @@ package com.dipesht16.riftwalls.data.service
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.google.android.gms.common.moduleinstall.InstallStatusListener
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -17,6 +24,69 @@ object SegmentationService {
 
     private const val MAX_ML_DIMENSION = 1024
     private const val MAX_OUTPUT_DIMENSION = 2160
+
+    /**
+     * Checks whether the Google Play Services ML Kit Subject Segmentation module is installed.
+     * If not, triggers a background download and notifies [onDownloading] while installing.
+     */
+    suspend fun ensureModelDownloaded(
+        context: Context,
+        onDownloading: (Boolean) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val options = SubjectSegmenterOptions.Builder()
+            .enableForegroundConfidenceMask()
+            .build()
+        var segmenter: SubjectSegmenter? = null
+        try {
+            segmenter = SubjectSegmentation.getClient(options)
+            val moduleInstall = ModuleInstall.getClient(context)
+            val availability = moduleInstall.areModulesAvailable(segmenter).await()
+            if (availability.areModulesAvailable()) {
+                withContext(Dispatchers.Main) { onDownloading(false) }
+                return@withContext
+            }
+
+            withContext(Dispatchers.Main) { onDownloading(true) }
+            suspendCancellableCoroutine<Unit> { cont ->
+                lateinit var listener: InstallStatusListener
+                listener = InstallStatusListener { update ->
+                    when (update.installState) {
+                        ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED,
+                        ModuleInstallStatusUpdate.InstallState.STATE_CANCELED,
+                        ModuleInstallStatusUpdate.InstallState.STATE_FAILED -> {
+                            moduleInstall.unregisterListener(listener)
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                }
+                val request = ModuleInstallRequest.newBuilder()
+                    .addApi(segmenter)
+                    .setListener(listener)
+                    .build()
+                moduleInstall.installModules(request)
+                    .addOnSuccessListener { response ->
+                        if (response.areModulesAlreadyInstalled()) {
+                            moduleInstall.unregisterListener(listener)
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                    .addOnFailureListener {
+                        moduleInstall.unregisterListener(listener)
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                cont.invokeOnCancellation {
+                    moduleInstall.unregisterListener(listener)
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            withContext(Dispatchers.Main) { onDownloading(false) }
+            try {
+                segmenter?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     /**
      * Processes the image at [imagePath] using Google ML Kit Subject Segmentation.
@@ -30,11 +100,12 @@ object SegmentationService {
                 .enableForegroundConfidenceMask()
                 .build()
 
-            val segmenter = SubjectSegmentation.getClient(options)
+            var segmenter: SubjectSegmenter? = null
             var mlBitmap: Bitmap? = null
             var sourceBitmap: Bitmap? = null
             var cutout: Bitmap? = null
             try {
+                segmenter = SubjectSegmentation.getClient(options)
                 // 1. Decode a <= 1024px bitmap for ML Kit so its internal FloatBuffer stays < ~4 MB
                 mlBitmap = decodeCappedBitmap(imagePath, MAX_ML_DIMENSION) ?: return@withContext null
                 val mlW = mlBitmap.width
@@ -127,7 +198,7 @@ object SegmentationService {
                 sourceBitmap?.recycle()
                 cutout?.recycle()
                 try {
-                    segmenter.close()
+                    segmenter?.close()
                 } catch (_: Exception) {
                 }
             }

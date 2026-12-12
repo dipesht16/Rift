@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
@@ -43,6 +44,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,8 +65,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dipesht16.riftwalls.BuildConfig
 import com.dipesht16.riftwalls.data.model.AppSettings
+import com.dipesht16.riftwalls.data.service.BatteryOptimizationHelper
 import com.dipesht16.riftwalls.data.service.FileManager
 import androidx.compose.runtime.CompositionLocalProvider
 import com.dipesht16.riftwalls.ui.components.AuroraMeshBackground
@@ -93,6 +99,19 @@ fun SettingsScreen(
     val backdrop = rememberLayerBackdrop()
 
     var settings by remember { mutableStateOf(AppSettings.load(context)) }
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var showClearCacheDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
@@ -171,6 +190,16 @@ fun SettingsScreen(
             )
 
             SectionTitle("Data & Storage")
+            SettingsActionCard(
+                icon = Icons.Rounded.BatteryChargingFull,
+                title = "Background Battery Access",
+                subtitle = if (isBatteryUnrestricted) {
+                    "Unrestricted (clock updates stay active)"
+                } else {
+                    "Restricted — tap to allow background updates"
+                },
+                onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context) }
+            )
             SettingsActionCard(
                 icon = Icons.Rounded.DeleteSweep,
                 title = "Clear Cache",

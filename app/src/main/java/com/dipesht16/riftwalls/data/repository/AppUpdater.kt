@@ -4,18 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.dipesht16.riftwalls.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 
 @Serializable
 data class AbiApkInfo(
@@ -56,12 +51,60 @@ object AppUpdater {
             if (conn.responseCode !in 200..299) return@withContext null
             val raw = conn.inputStream.bufferedReader().use { it.readText() }
             val info = json.decodeFromString<AppUpdateInfo>(raw)
-            if (info.versionCode > currentVersionCode) info else null
+            if (info.versionCode > currentVersionCode) {
+                val releaseNotes = fetchGithubReleaseNotes(info.versionName)
+                if (!releaseNotes.isNullOrBlank()) {
+                    info.copy(changelog = releaseNotes)
+                } else {
+                    info
+                }
+            } else {
+                null
+            }
         } catch (_: Exception) {
             null
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun fetchGithubReleaseNotes(versionName: String): String? {
+        val tag = if (versionName.startsWith("v", ignoreCase = true)) versionName else "v$versionName"
+        val url = URL("https://api.github.com/repos/dipesht16/Rift/releases/tags/$tag")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 5000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            useCaches = false
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val bodyJson = conn.inputStream.bufferedReader().use { it.readText() }
+            val rawBody = org.json.JSONObject(bodyJson).optString("body", "").trim()
+            if (rawBody.isBlank()) null else cleanMarkdownForUi(rawBody)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun cleanMarkdownForUi(markdown: String): String {
+        return markdown
+            .lines()
+            .map { line ->
+                line.trim()
+                    .removePrefix("> ")
+                    .removePrefix(">")
+                    .replace(Regex("^#{1,6}\\s*"), "")
+                    .replace(Regex("^[-*]\\s+"), "\u2022 ")
+                    .replace("**", "")
+                    .replace("`", "")
+                    .trim()
+            }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
     }
 
     fun selectBestApk(info: AppUpdateInfo): Pair<String, String?> {
@@ -81,93 +124,19 @@ object AppUpdater {
         return "universal"
     }
 
-    suspend fun downloadApk(
-        context: Context,
-        info: AppUpdateInfo,
-        onProgress: (Float) -> Unit
-    ): File = withContext(Dispatchers.IO) {
-        val (apkUrl, expectedSha256) = selectBestApk(info)
-        require(apkUrl.startsWith("https://")) {
-            "Insecure or missing APK download URL."
+    fun openUpdateInBrowser(context: Context, info: AppUpdateInfo) {
+        val directUrl = selectBestApk(info).first
+        val tag = if (info.versionName.startsWith("v", ignoreCase = true)) {
+            info.versionName
+        } else {
+            "v${info.versionName}"
         }
-
-        val updatesDir = File(context.cacheDir, "updates").apply {
-            if (exists()) listFiles()?.forEach { it.delete() }
-            mkdirs()
+        val targetUrl = if (directUrl.startsWith("https://")) {
+            directUrl
+        } else {
+            "https://github.com/dipesht16/Rift/releases/tag/$tag"
         }
-        val destFile = File(updatesDir, "depth-update-${info.versionCode}.apk")
-
-        val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15000
-            readTimeout = 30000
-            instanceFollowRedirects = true
-        }
-        try {
-            if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("Download failed (HTTP ${conn.responseCode})")
-            }
-            val totalBytes = conn.contentLengthLong.coerceAtLeast(0L)
-            var downloadedBytes = 0L
-            val digest = MessageDigest.getInstance("SHA-256")
-            val buffer = ByteArray(16 * 1024)
-
-            conn.inputStream.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        downloadedBytes += read
-                        if (totalBytes > 0L) {
-                            onProgress((downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f))
-                        }
-                    }
-                    output.flush()
-                }
-            }
-
-            if (destFile.length() == 0L) {
-                destFile.delete()
-                throw IllegalStateException("Downloaded APK is empty.")
-            }
-
-            if (!expectedSha256.isNullOrBlank()) {
-                val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualHex.equals(expectedSha256.trim(), ignoreCase = true)) {
-                    destFile.delete()
-                    throw SecurityException("APK checksum verification failed.")
-                }
-            }
-
-            onProgress(1f)
-            destFile
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    fun canInstallPackages(context: Context): Boolean {
-        return context.packageManager.canRequestPackageInstalls()
-    }
-
-    fun buildUnknownSourcesIntent(context: Context): Intent {
-        return Intent(
-            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-            Uri.parse("package:${context.packageName}")
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-
-    fun launchApkInstaller(context: Context, apkFile: File) {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
