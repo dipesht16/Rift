@@ -16,14 +16,14 @@ object BitmapLoader {
 
     /**
      * Resolves decode dimensions for the live wallpaper according to Settings -> Performance:
-     * - high: supersampled up to 1.25x (max 1620px wide) for crisp zoom/parallax on 4K photos
-     * - balanced: native 1080p cap (saves RAM & battery on 4K sources)
+     * - high (or auto on high-end): supersampled up to 1.25x (max 1620px wide)
+     * - balanced / low (auto on low-end): native screen cap (up to 1080px wide so applied wallpaper stays crisp)
      * - battery_saver: lightweight 720p cap
      */
     fun resolveQualitySize(context: Context, surfaceWidth: Int, surfaceHeight: Int): Pair<Int, Int> {
         val safeW = surfaceWidth.coerceAtLeast(1)
         val safeH = surfaceHeight.coerceAtLeast(1)
-        val maxW = when (AppSettings.load(context).qualityPreset) {
+        val maxW = when (AppSettings.load(context).effectiveQualityPreset(context)) {
             "high" -> (safeW * 1.25f).toInt().coerceAtMost(1620)
             "battery_saver" -> minOf(safeW, 720)
             else -> minOf(safeW, 1080)

@@ -3,6 +3,7 @@ package com.dipesht16.riftwalls.ui.screens
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -63,6 +64,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -123,6 +126,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -160,6 +164,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -272,6 +278,7 @@ fun HomeScreen(
     var deleteCatalogTarget by remember { mutableStateOf<RemoteWallpaperItem?>(null) }
     var publishingStatus by remember { mutableStateOf<String?>(null) }
     var useOpticalLens by remember { mutableStateOf(AppSettings.load(context).liquidGlassLens) }
+    val isHighPerformance = remember(appSettings) { appSettings.effectiveQualityPreset(context) == "high" }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     suspend fun loadProjects() {
@@ -331,16 +338,34 @@ fun HomeScreen(
             if (catalogResponse == null) {
                 catalogError = offlineCatalogMsg
             } else if (forceRefresh) {
-                snackbarHostState.showSnackbar(stillOfflineMsg)
+                snackbarHostState.currentSnackbarData?.dismiss()
+                scope.launch { snackbarHostState.showSnackbar(stillOfflineMsg) }
             } else if (!offlineToastShown) {
                 offlineToastShown = true
-                snackbarHostState.showSnackbar(offlineCachedMsg)
+                snackbarHostState.currentSnackbarData?.dismiss()
+                scope.launch { snackbarHostState.showSnackbar(offlineCachedMsg) }
             }
             return
         }
 
+        val previousIds = catalogResponse?.wallpapers?.map { it.id }?.toSet().orEmpty()
         try {
-            catalogResponse = RemoteCatalogRepository.fetchCatalog(context, forceRefresh = forceRefresh)
+            val fresh = RemoteCatalogRepository.fetchCatalog(context, forceRefresh = forceRefresh)
+            catalogResponse = fresh
+            if (forceRefresh) {
+                val addedCount = fresh.wallpapers.count { it.id !in previousIds }
+                val msg = if (addedCount > 0) {
+                    if (addedCount == 1) {
+                        context.getString(R.string.refresh_loaded_one)
+                    } else {
+                        context.getString(R.string.refresh_loaded_many, addedCount)
+                    }
+                } else {
+                    context.getString(R.string.refresh_already_loaded)
+                }
+                snackbarHostState.currentSnackbarData?.dismiss()
+                scope.launch { snackbarHostState.showSnackbar(msg) }
+            }
         } catch (e: Exception) {
             if (catalogResponse == null) {
                 catalogError = if (NetworkHelper.isNetworkError(e)) {
@@ -349,9 +374,9 @@ fun HomeScreen(
                     e.message ?: offlineCatalogMsg
                 }
             } else if (forceRefresh) {
-                snackbarHostState.showSnackbar(
-                    if (NetworkHelper.isNetworkError(e)) offlineCachedMsg else (e.message ?: offlineCachedMsg)
-                )
+                val errMsg = if (NetworkHelper.isNetworkError(e)) offlineCachedMsg else (e.message ?: offlineCachedMsg)
+                snackbarHostState.currentSnackbarData?.dismiss()
+                scope.launch { snackbarHostState.showSnackbar(errMsg) }
             }
         }
         isLoadingCatalog = false
@@ -492,6 +517,7 @@ fun HomeScreen(
                                             baseUrl = baseUrl,
                                             favoriteIds = favoriteRemoteIds,
                                             topPadding = topHeaderInset + 8.dp,
+                                            isHighPerformance = isHighPerformance,
                                             onRetry = { scope.launch { loadCatalog(forceRefresh = true) } },
                                             onToggleFav = { id ->
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -500,113 +526,55 @@ fun HomeScreen(
                                             onClickItem = ::openRemoteItem
                                         )
                                     } else {
-                                        // Collection Tab: group wallpapers of the same category
-                                        val grouped = remember(allWallpapers) {
-                                            allWallpapers.groupBy { it.category }.entries.toList()
+                                        // Collection Tab: Center-focused Coverflow Carousel with category pills
+                                        val categories = remember(allWallpapers) {
+                                            allWallpapers.map { it.category }.distinct()
                                         }
-                                        val activeCollection = openedCollection
-                                        if (activeCollection == null) {
-                                            when {
-                                                isLoadingCatalog && grouped.isEmpty() -> {
-                                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                        CircularProgressIndicator(color = AppColors.AccentGold)
-                                                    }
-                                                }
-                                                catalogError != null && grouped.isEmpty() -> {
-                                                    RemoteGridContent(
-                                                        items = emptyList(),
-                                                        gridState = collectionGridState,
-                                                        isLoading = false,
-                                                        error = catalogError,
-                                                        baseUrl = baseUrl,
-                                                        favoriteIds = favoriteRemoteIds,
-                                                        topPadding = topHeaderInset + 8.dp,
-                                                        onRetry = { scope.launch { loadCatalog(forceRefresh = true) } },
-                                                        onToggleFav = {},
-                                                        onClickItem = {}
-                                                    )
-                                                }
-                                                grouped.isEmpty() -> {
-                                                    CenteredEmptyText(
-                                                        title = stringResource(R.string.home_empty_collections_title),
-                                                        subtitle = stringResource(R.string.home_empty_collections_sub)
-                                                    )
-                                                }
-                                                else -> {
-                                                    LazyVerticalGrid(
-                                                        state = collectionGridState,
-                                                        columns = GridCells.Fixed(2),
-                                                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topHeaderInset + 8.dp, bottom = 110.dp),
-                                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                                        modifier = Modifier.fillMaxSize()
-                                                    ) {
-                                                        items(grouped, key = { it.key }) { (category, list) ->
-                                                            CollectionGroupCard(
-                                                                category = category,
-                                                                items = list,
-                                                                baseUrl = baseUrl,
-                                                                onClick = {
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    openedCollection = category
-                                                                }
-                                                            )
-                                                        }
-                                                    }
+                                        val activeCategory = openedCollection?.takeIf { it in categories } ?: categories.firstOrNull()
+                                        val carouselItems = remember(allWallpapers, activeCategory) {
+                                            if (activeCategory == null) emptyList()
+                                            else allWallpapers.filter { it.category == activeCategory }
+                                        }
+                                        when {
+                                            isLoadingCatalog && allWallpapers.isEmpty() -> {
+                                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    CircularProgressIndicator(color = AppColors.AccentGold)
                                                 }
                                             }
-                                        } else {
-                                            val collectionItems = remember(allWallpapers, activeCollection) {
-                                                allWallpapers.filter { it.category == activeCollection }
-                                            }
-                                            Column(modifier = Modifier.fillMaxSize()) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(start = 16.dp, end = 16.dp, top = topHeaderInset + 6.dp, bottom = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .height(34.dp)
-                                                            .liquidGlass(shape = RoundedCornerShape(50))
-                                                            .clickable {
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                openedCollection = null
-                                                            }
-                                                            .padding(horizontal = 12.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                                            contentDescription = "All Collections",
-                                                            tint = AppColors.TextPrimary,
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                        Text(
-                                                            text = activeCollection,
-                                                            color = AppColors.TextPrimary,
-                                                            fontSize = 13.sp,
-                                                            fontWeight = FontWeight.SemiBold
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = stringResource(R.string.home_collection_count, collectionItems.size),
-                                                        color = AppColors.TextMuted,
-                                                        fontSize = 12.sp
-                                                    )
-                                                }
+                                            catalogError != null && allWallpapers.isEmpty() -> {
                                                 RemoteGridContent(
-                                                    items = collectionItems,
+                                                    items = emptyList(),
                                                     gridState = collectionGridState,
                                                     isLoading = false,
-                                                    error = null,
+                                                    error = catalogError,
                                                     baseUrl = baseUrl,
                                                     favoriteIds = favoriteRemoteIds,
-                                                    onRetry = {},
-                                                    onToggleFav = { id ->
+                                                    topPadding = topHeaderInset + 8.dp,
+                                                    onRetry = { scope.launch { loadCatalog(forceRefresh = true) } },
+                                                    onToggleFav = {},
+                                                    onClickItem = {}
+                                                )
+                                            }
+                                            carouselItems.isEmpty() -> {
+                                                CenteredEmptyText(
+                                                    title = stringResource(R.string.home_empty_collections_title),
+                                                    subtitle = stringResource(R.string.home_empty_collections_sub)
+                                                )
+                                            }
+                                            else -> {
+                                                CollectionCoverflowCarousel(
+                                                    items = carouselItems,
+                                                    categories = categories,
+                                                    selectedCategory = activeCategory,
+                                                    baseUrl = baseUrl,
+                                                    favoriteIds = favoriteRemoteIds,
+                                                    isHighPerformance = isHighPerformance,
+                                                    topPadding = topHeaderInset + 6.dp,
+                                                    onSelectCategory = { cat ->
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        openedCollection = cat
+                                                    },
+                                                    onToggleFavorite = { id ->
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         favoriteRemoteIds = RemoteCatalogRepository.toggleFavorite(context, id)
                                                     },
@@ -1543,9 +1511,20 @@ fun HomeScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
+                val sheetPreviewConfig = remember(wpConfig, isHighPerformance) {
+                    if (isHighPerformance && wpConfig.depthEnabled) {
+                        wpConfig.copy(
+                            parallaxEnabled = true,
+                            gyroParallaxEnabled = true,
+                            parallaxStrength = wpConfig.parallaxStrength.coerceAtLeast(0.55f)
+                        )
+                    } else {
+                        wpConfig
+                    }
+                }
                 WallpaperPreview(
                     data = wpData,
-                    config = wpConfig,
+                    config = sheetPreviewConfig,
                     showFrame = true,
                     modifier = Modifier.height(350.dp)
                 )
@@ -1957,6 +1936,7 @@ private fun RemoteGridContent(
     baseUrl: String,
     favoriteIds: Set<String>,
     topPadding: Dp = 8.dp,
+    isHighPerformance: Boolean = false,
     onRetry: () -> Unit,
     onToggleFav: (String) -> Unit,
     onClickItem: (RemoteWallpaperItem) -> Unit
@@ -2050,6 +2030,7 @@ private fun RemoteGridContent(
                         cachedData = previewCache[item.id],
                         onAssetsLoaded = { data -> previewCache[item.id] = data },
                         isFavorite = item.id in favoriteIds,
+                        isHighPerformance = isHighPerformance,
                         onToggleFavorite = { onToggleFav(item.id) },
                         onClick = { onClickItem(item) }
                     )
@@ -2060,87 +2041,220 @@ private fun RemoteGridContent(
 }
 
 @Composable
-private fun CollectionGroupCard(
-    category: String,
+private fun CollectionCoverflowCarousel(
     items: List<RemoteWallpaperItem>,
+    categories: List<String>,
+    selectedCategory: String?,
     baseUrl: String,
-    onClick: () -> Unit
+    favoriteIds: Set<String>,
+    isHighPerformance: Boolean,
+    topPadding: Dp,
+    onSelectCategory: (String?) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onClickItem: (RemoteWallpaperItem) -> Unit
 ) {
     val context = LocalContext.current
-    val coverUrl = remember(items, baseUrl) {
-        items.firstOrNull()?.let { it.resolveUrl(baseUrl, it.thumb) }
+    val scope = rememberCoroutineScope()
+    val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
+    val previewCache = remember { mutableStateMapOf<String, WallpaperData>() }
+    val virtualCount = remember(items.size) {
+        if (items.size <= 1) items.size else items.size * 10_000
     }
-    val shape = RoundedCornerShape(18.dp)
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val cardScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.97f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "collectionCardScale"
-    )
+    val startPage = remember(items.size) {
+        if (items.size <= 1) 0 else items.size * 5_000
+    }
+    val pagerState = rememberPagerState(initialPage = startPage, pageCount = { virtualCount })
+
+    LaunchedEffect(selectedCategory, items.size) {
+        if (pagerState.currentPage != startPage && virtualCount > 0) {
+            pagerState.scrollToPage(startPage)
+        }
+    }
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
-            }
-            .liquidGlass(shape = shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
+            .fillMaxSize()
+            .padding(top = topPadding, bottom = 104.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
+        // Category filter pills
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(9f / 14f)
-                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .padding(bottom = 10.dp)
         ) {
-            if (coverUrl != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(coverUrl).crossfade(true).build(),
-                    contentDescription = category,
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = "${items.size} items",
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+            items(categories, key = { it }) { cat ->
+                val selected = selectedCategory == cat
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .liquidGlass(shape = RoundedCornerShape(50), isSelected = selected)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onSelectCategory(cat) }
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = cat,
+                        color = if (selected) AppColors.AccentGold else AppColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
             }
         }
-        Column(
+
+        // Center-focused Coverflow Pager
+        HorizontalPager(
+            state = pagerState,
+            contentPadding = PaddingValues(horizontal = 66.dp),
+            pageSpacing = 12.dp,
+            beyondViewportPageCount = if (isHighPerformance) 2 else 1,
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
-            Text(
-                text = category,
-                color = AppColors.TextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "Tap to explore collection",
-                color = AppColors.TextMuted,
-                fontSize = 11.sp
-            )
+                .weight(1f)
+        ) { page ->
+            val item = items[page % items.size]
+            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                .let { abs(it) }
+                .coerceIn(0f, 1f)
+            val cardScale = lerp(1f, 0.78f, pageOffset)
+            val cardAlpha = lerp(1f, 0.62f, pageOffset)
+            val blurRadius = lerp(0f, 6f, pageOffset).dp
+            val isFocused = page == pagerState.currentPage
+            val shape = RoundedCornerShape(26.dp)
+
+            val wpConfig = remember(item.config, isHighPerformance) {
+                val base = item.config.toWallpaperConfig()
+                if (isHighPerformance && base.depthEnabled) {
+                    base.copy(
+                        parallaxEnabled = true,
+                        gyroParallaxEnabled = true,
+                        parallaxStrength = base.parallaxStrength.coerceAtLeast(0.55f)
+                    )
+                } else {
+                    base
+                }
+            }
+
+            var previewData by remember(item.id, baseUrl) { mutableStateOf(previewCache[item.id]) }
+            LaunchedEffect(item.id, baseUrl) {
+                if (previewData != null) return@LaunchedEffect
+                val (bgPath, fgPath) = try {
+                    RemoteCatalogRepository.getOrCachePreviewAssets(context, baseUrl, item)
+                } catch (_: Exception) {
+                    return@LaunchedEffect
+                }
+                val data = WallpaperData(
+                    originalImagePath = bgPath,
+                    sourceImagePath = bgPath,
+                    foregroundImagePath = fgPath
+                )
+                previewData = data
+                previewCache[item.id] = data
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(1f - pageOffset),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight(0.92f)
+                        .aspectRatio(screenRatio)
+                        .graphicsLayer {
+                            scaleX = cardScale
+                            scaleY = cardScale
+                            alpha = cardAlpha
+                        }
+                        .then(
+                            if (isHighPerformance && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadius > 0.2.dp) {
+                                Modifier.blur(blurRadius)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .liquidGlass(shape = shape)
+                        .clip(shape)
+                        .clickable {
+                            if (isFocused) {
+                                onClickItem(item)
+                            } else {
+                                scope.launch { pagerState.animateScrollToPage(page) }
+                            }
+                        }
+                ) {
+                    val loaded = previewData
+                    if (loaded != null) {
+                        WallpaperPreview(
+                            data = loaded,
+                            config = wpConfig,
+                            showFrame = false,
+                            allowCompactGyro = isHighPerformance && isFocused,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        WallpaperSkeletonCard(
+                            modifier = Modifier.fillMaxSize(),
+                            shape = shape
+                        )
+                    }
+
+                    if (isFocused) {
+                        LiquidGlassHeartButton(
+                            isFavorite = item.id in favoriteIds,
+                            onClick = { onToggleFavorite(item.id) },
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active wallpaper title, category & index counter
+        val activeIndex = if (items.isEmpty()) 0 else pagerState.currentPage % items.size
+        val activeItem = items.getOrNull(activeIndex)
+        if (activeItem != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .liquidGlass(shape = RoundedCornerShape(50))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = activeItem.title,
+                    color = AppColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    text = activeItem.category,
+                    color = AppColors.AccentGold,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "${activeIndex + 1}/${items.size}",
+                    color = AppColors.TextMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
     }
 }
@@ -2284,13 +2398,25 @@ private fun RemoteWallpaperCard(
     cachedData: WallpaperData?,
     onAssetsLoaded: (WallpaperData) -> Unit,
     isFavorite: Boolean,
+    isHighPerformance: Boolean = false,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
     val shape = RoundedCornerShape(18.dp)
-    val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
+    val wpConfig = remember(item.config, isHighPerformance) {
+        val base = item.config.toWallpaperConfig()
+        if (isHighPerformance && base.depthEnabled) {
+            base.copy(
+                parallaxEnabled = true,
+                gyroParallaxEnabled = true,
+                parallaxStrength = base.parallaxStrength.coerceAtLeast(0.55f)
+            )
+        } else {
+            base
+        }
+    }
     var previewData by remember(item.id, baseUrl) { mutableStateOf(cachedData) }
 
     LaunchedEffect(item.id, baseUrl) {
@@ -2339,6 +2465,7 @@ private fun RemoteWallpaperCard(
                 data = loaded,
                 config = wpConfig,
                 showFrame = false,
+                allowCompactGyro = isHighPerformance,
                 modifier = Modifier.fillMaxSize()
             )
         } else {

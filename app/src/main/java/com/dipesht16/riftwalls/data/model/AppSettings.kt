@@ -1,5 +1,6 @@
 package com.dipesht16.riftwalls.data.model
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 
@@ -7,7 +8,7 @@ import android.os.Build
  * App-wide preferences stored in SharedPreferences.
  */
 data class AppSettings(
-    val qualityPreset: String = "balanced", // "high" | "balanced" | "battery_saver"
+    val qualityPreset: String = "auto", // "auto" | "high" | "balanced" | "battery_saver"
     val updateEveryMinute: Boolean = true,
     val use24Hour: Boolean = true,
     val showGrid: Boolean = false,
@@ -38,13 +39,37 @@ data class AppSettings(
         private const val KEY_REDUCE_DYNAMIC_BLUR = "reduce_dynamic_blur"
         private const val KEY_APP_THEME = "app_theme"
 
+        @Volatile
+        private var cachedIsLowEnd: Boolean? = null
+
+        fun isLowEndDevice(context: Context): Boolean {
+            cachedIsLowEnd?.let { return it }
+            val result = try {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                if (am == null) {
+                    false
+                } else if (am.isLowRamDevice) {
+                    true
+                } else {
+                    val info = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(info)
+                    // 4 GB or less total RAM (using 4.1 GB threshold to account for kernel-reserved RAM on 4 GB phones)
+                    info.totalMem in 1L..4_402_341_478L
+                }
+            } catch (_: Exception) {
+                false
+            }
+            cachedIsLowEnd = result
+            return result
+        }
+
         fun supportsOpticalLens(): Boolean =
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
         fun load(context: Context): AppSettings {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return AppSettings(
-                qualityPreset = prefs.getString(KEY_QUALITY_PRESET, "balanced") ?: "balanced",
+                qualityPreset = prefs.getString(KEY_QUALITY_PRESET, "auto") ?: "auto",
                 updateEveryMinute = prefs.getBoolean(KEY_UPDATE_EVERY_MINUTE, true),
                 use24Hour = prefs.getBoolean(KEY_USE_24_HOUR, true),
                 showGrid = prefs.getBoolean(KEY_SHOW_GRID, false),
@@ -53,5 +78,18 @@ data class AppSettings(
                 appTheme = prefs.getString(KEY_APP_THEME, "system") ?: "system"
             )
         }
+    }
+
+    fun effectiveQualityPreset(context: Context): String {
+        return if (qualityPreset == "auto") {
+            if (isLowEndDevice(context)) "low" else "high"
+        } else {
+            qualityPreset
+        }
+    }
+
+    fun isLowEndPreviewMode(context: Context): Boolean {
+        return qualityPreset == "battery_saver" ||
+            (qualityPreset == "auto" && isLowEndDevice(context))
     }
 }

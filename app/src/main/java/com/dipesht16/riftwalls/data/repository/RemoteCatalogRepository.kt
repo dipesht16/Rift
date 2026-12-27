@@ -110,7 +110,10 @@ data class RemoteWallpaperConfig(
     val customTextVerticalPos: Float = 0.72f,
     val customTextSize: Float = 0.036f,
     val customTextColor: Int = -1,
-    val customTextAllCaps: Boolean = false
+    val customTextAllCaps: Boolean = false,
+    val parallaxEnabled: Boolean = false,
+    val gyroParallaxEnabled: Boolean = false,
+    val parallaxStrength: Float = 0.5f
 ) {
     fun toWallpaperConfig(): WallpaperConfig = WallpaperConfig(
         fontSize = fontSize,
@@ -180,7 +183,10 @@ data class RemoteWallpaperConfig(
         customTextVerticalPos = customTextVerticalPos,
         customTextSize = customTextSize,
         customTextColor = customTextColor,
-        customTextAllCaps = customTextAllCaps
+        customTextAllCaps = customTextAllCaps,
+        parallaxEnabled = parallaxEnabled,
+        gyroParallaxEnabled = gyroParallaxEnabled,
+        parallaxStrength = parallaxStrength
     )
 }
 

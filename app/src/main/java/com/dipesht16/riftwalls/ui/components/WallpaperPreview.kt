@@ -16,6 +16,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.media.ImageReader
 import android.os.Build
+import com.dipesht16.riftwalls.data.model.AppSettings
 import com.dipesht16.riftwalls.service.BitmapLoader
 import com.dipesht16.riftwalls.service.ClockDrawPass
 import com.dipesht16.riftwalls.service.ClockGlassRenderer
@@ -114,7 +115,8 @@ fun WallpaperPreview(
     wakeReplayToken: Int = 0,
     customTextReplayToken: Int = 0,
     previewHomeFraming: Boolean = false,
-    previewTonePreset: String = "auto"
+    previewTonePreset: String = "auto",
+    allowCompactGyro: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -152,7 +154,7 @@ fun WallpaperPreview(
             } else 0f
 
             val parallaxActive = config.parallaxEnabled
-            val gyroPreviewActive = parallaxActive && config.gyroParallaxEnabled && (showFrame || widthPx >= 500f)
+            val gyroPreviewActive = parallaxActive && config.gyroParallaxEnabled && (showFrame || allowCompactGyro || widthPx >= 500f)
             val (tiltX, tiltY) = rememberGyroParallaxOffset(enabled = gyroPreviewActive)
             val glintSync = if (gyroPreviewActive && config.liquidGlassClockEnabled && config.glassShimmerEnabled) {
                 tiltX * 0.18f
@@ -419,20 +421,30 @@ fun WallpaperPreview(
                 }
             }
 
-            val coilTargetWidthPx = if (showFrame) {
-                (widthPx * 3f).roundToInt().coerceAtLeast(1080)
-            } else if (widthPx >= 500f) {
-                (widthPx * 1.5f).roundToInt().coerceAtLeast(1080)
+            val isLowEndPreview = remember { AppSettings.load(context).isLowEndPreviewMode(context) }
+            val coilTargetWidthPx = if (isLowEndPreview) {
+                when {
+                    showFrame -> (widthPx * 1.1f).roundToInt().coerceIn(480, 720)
+                    widthPx >= 500f -> widthPx.roundToInt().coerceIn(480, 720)
+                    else -> widthPx.roundToInt().coerceIn(180, 420)
+                }
             } else {
-                widthPx.roundToInt().coerceAtLeast(100)
+                if (showFrame) {
+                    (widthPx * 3f).roundToInt().coerceAtLeast(1080)
+                } else if (widthPx >= 500f) {
+                    (widthPx * 1.5f).roundToInt().coerceAtLeast(1080)
+                } else {
+                    widthPx.roundToInt().coerceAtLeast(100)
+                }
             }
 
             // Layer 1: Background Image or Placeholder
             if (hasOriginalFile && data.originalImagePath != null) {
-                val bgRequest = remember(data.originalImagePath, coilTargetWidthPx) {
+                val bgRequest = remember(data.originalImagePath, coilTargetWidthPx, isLowEndPreview) {
                     ImageRequest.Builder(context)
                         .data(File(data.originalImagePath))
                         .size(coilTargetWidthPx)
+                        .allowRgb565(isLowEndPreview)
                         .crossfade(false)
                         .build()
                 }

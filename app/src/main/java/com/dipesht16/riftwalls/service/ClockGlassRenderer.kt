@@ -190,7 +190,7 @@ object ClockGlassRenderer {
         val firstLine = if (isStacked) timeText.substringBefore('/') else timeText
         val bounds = android.graphics.Rect()
         paint.getTextBounds(firstLine, 0, firstLine.length, bounds)
-        val halfW = paint.measureText(firstLine) / 2f
+        val halfW = if (!bounds.isEmpty) bounds.width() / 2f else paint.measureText(firstLine) / 2f
         val box = android.graphics.RectF(x - halfW, y + bounds.top, x + halfW, y + bounds.bottom + extraStackH)
         Matrix().apply {
             if (config.rotation != 0f) postRotate(config.rotation, x, pivotY)
@@ -1062,6 +1062,21 @@ object ClockGlassRenderer {
         return floatArrayOf(centerX - dx, centerY - dy, centerX + dx, centerY + dy)
     }
 
+    private val threadLocalBounds = object : ThreadLocal<android.graphics.Rect>() {
+        override fun initialValue(): android.graphics.Rect = android.graphics.Rect()
+    }
+
+    private fun visualCenteredStartX(text: String, centerX: Float, paint: Paint): Float {
+        if (text.isEmpty()) return centerX
+        val prevAlign = paint.textAlign
+        paint.textAlign = Paint.Align.LEFT
+        val bounds = threadLocalBounds.get()!!
+        paint.getTextBounds(text, 0, text.length, bounds)
+        paint.textAlign = prevAlign
+        if (bounds.isEmpty) return centerX - paint.measureText(text) / 2f
+        return centerX - (bounds.left + bounds.right) / 2f
+    }
+
     private fun drawTimeTextOnCanvas(
         canvas: Canvas,
         timeText: String,
@@ -1086,39 +1101,45 @@ object ClockGlassRenderer {
         }
         val savedColor = paint.color
         val savedAlpha = paint.alpha
+        val prevAlign = paint.textAlign
 
-        // Stacked HH/MM layout: Hour on top, Minute below
+        // Stacked HH/MM layout: Hour on top, Minute below (each visually centered by ink bounds)
         if (config.clockFormat == "HH/MM" && timeText.contains('/')) {
             val parts = timeText.split('/', limit = 2)
             val hourPart = parts.getOrElse(0) { "" }
             val minPart = parts.getOrElse(1) { "" }
             val lineStep = paint.textSize * config.clockLineSpacing
+            paint.textAlign = Paint.Align.LEFT
             if (drawHour && hourPart.isNotEmpty()) {
                 if (useSeparateColors) {
                     paint.color = config.hourColor
                     paint.alpha = savedAlpha
                 }
-                canvas.drawText(hourPart, x, y, paint)
+                canvas.drawText(hourPart, visualCenteredStartX(hourPart, x, paint), y, paint)
             }
             if (drawMin && minPart.isNotEmpty()) {
                 if (useSeparateColors) {
                     paint.color = config.minuteColor
                     paint.alpha = savedAlpha
                 }
-                canvas.drawText(minPart, x, y + lineStep, paint)
+                canvas.drawText(minPart, visualCenteredStartX(minPart, x, paint), y + lineStep, paint)
             }
+            paint.textAlign = prevAlign
             paint.color = savedColor
             paint.alpha = savedAlpha
             return
         }
 
-        // Full single-line fast path (only when not splitting colors)
+        // Full single-line fast path (centered by visual ink bounds so 11:50 never shifts off-center)
         if (drawHour && drawMin && !useSeparateColors) {
-            canvas.drawText(timeText, x, y, paint)
+            val startX = visualCenteredStartX(timeText, x, paint)
+            paint.textAlign = Paint.Align.LEFT
+            canvas.drawText(timeText, startX, y, paint)
+            paint.textAlign = prevAlign
             return
         }
 
-        // Split single-line into hour, separator, minute while preserving exact centered positions
+        // Split single-line into hour, separator, minute while preserving exact visual centered positions
         val sepIndex = timeText.indexOfFirst { !it.isDigit() }
         val (hourPart, sepPart, minPart) = if (sepIndex > 0) {
             Triple(
@@ -1132,12 +1153,10 @@ object ClockGlassRenderer {
             Triple(timeText, "", "")
         }
 
-        val totalW = paint.measureText(timeText)
-        val startX = x - totalW / 2f
+        val startX = visualCenteredStartX(timeText, x, paint)
         val hourW = paint.measureText(hourPart)
         val hourAndSepW = paint.measureText(hourPart + sepPart)
 
-        val prevAlign = paint.textAlign
         paint.textAlign = Paint.Align.LEFT
         if (drawHour && hourPart.isNotEmpty()) {
             if (useSeparateColors) {

@@ -1,9 +1,12 @@
 package com.dipesht16.riftwalls.data.model
 
 import android.content.Context
+import android.os.Build
+import android.os.UserManager
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 
 @Serializable
 data class StickerItem(
@@ -103,14 +106,15 @@ data class WallpaperConfig(
     val liveDisplayTarget: String = "both", // "home" | "lock" | "both"
 
     // Continuous Depth Transition & Parallax (Phase 1)
-    val unlockTransitionEnabled: Boolean = true,
+    val unlockTransitionEnabled: Boolean = false,
+    val motionIntensity: Float = 1.0f,
     val parallaxEnabled: Boolean = false,
     val gyroParallaxEnabled: Boolean = false,
     val parallaxStrength: Float = 0.5f,
 
     // Screen Wake-Up Animations (Phase 2)
-    val wakeClockStyle: String = "stretch", // "off" | "stretch" | "pop" | "rise" | "tilt" | "breathe"
-    val wakeWallpaperMotion: String = "zoom_out", // "off" | "zoom_out" | "zoom_in" | "drift" | "rise"
+    val wakeClockStyle: String = "off", // "off" | "stretch" | "pop" | "rise" | "tilt" | "breathe"
+    val wakeWallpaperMotion: String = "off", // "off" | "zoom_out" | "zoom_in" | "drift" | "rise"
     val homeMorphEnabled: Boolean = false,
     val homeClockMorphStyle: String = "default", // "default" | "spring_snap" | "arc_glide" | "zoom_focus" | "curtain" | "elastic_stretch" | "kinetic_tilt" | "crossfade"
     val homeWallpaperMorphStyle: String = "default", // "default" | "parallax_push" | "zoom_dive" | "zoom_pull" | "curtain_lift" | "blur_dissolve" | "crossfade"
@@ -126,7 +130,7 @@ data class WallpaperConfig(
     val homeClockOutline: Boolean = false,
     val homeClockShadow: Boolean = false,
     val customCutoutEnabled: Boolean = false,
-    val wakeSubjectMotion: String = "sync", // "sync" | "off" | "zoom_out" | "zoom_in" | "drift" | "drift_right" | "rise" | "drop" | "tilt_cw" | "tilt_ccw" | "fade_in"
+    val wakeSubjectMotion: String = "off", // "sync" | "off" | "zoom_out" | "zoom_in" | "drift" | "drift_right" | "rise" | "drop" | "tilt_cw" | "tilt_ccw" | "fade_in"
     val wakeSubjectDurationMs: Int = 1000,
     val chargingStyle: String = "off", // "off" | "water_wave" | "shockwave" | "prism_ripple" | "aurora" | "shimmer" | "edge_glow" | "radial_bloom" | "plasma_beams" | "spark_surge"
     val chargingLayer: String = "both", // "both" | "bg_only" | "subject_only"
@@ -168,7 +172,35 @@ data class WallpaperConfig(
         backgroundImagePath: String? = backgroundPath,
         foregroundImagePath: String? = foregroundPath
     ) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val deCtx = deviceProtectedContext(context)
+        val persistedBg = persistActiveFile(deCtx, backgroundImagePath, "bg_active.png") ?: backgroundImagePath
+        val persistedFg = persistActiveFile(deCtx, foregroundImagePath, "fg_active.png") ?: foregroundImagePath
+        val persistedHomeBg = if (!homeBackgroundPath.isNullOrBlank()) {
+            persistActiveFile(deCtx, homeBackgroundPath, "home_bg_active.png") ?: homeBackgroundPath
+        } else null
+
+        writePrefs(
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+            backgroundImagePath = persistedBg,
+            foregroundImagePath = persistedFg,
+            persistedHomeBg = persistedHomeBg
+        )
+        if (deCtx !== context) {
+            writePrefs(
+                deCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+                backgroundImagePath = persistedBg,
+                foregroundImagePath = persistedFg,
+                persistedHomeBg = persistedHomeBg
+            )
+        }
+    }
+
+    private fun writePrefs(
+        prefs: android.content.SharedPreferences,
+        backgroundImagePath: String?,
+        foregroundImagePath: String?,
+        persistedHomeBg: String?
+    ) {
         prefs.edit().apply {
             putFloat("fontSize", fontSize)
             putFloat("horizontalPos", horizontalPos)
@@ -193,6 +225,7 @@ data class WallpaperConfig(
             putBoolean("glassShimmerEnabled", glassShimmerEnabled)
             putFloat("animationSpeed", animationSpeed)
             putBoolean("unlockTransitionEnabled", unlockTransitionEnabled)
+            putFloat("motionIntensity", motionIntensity)
             putBoolean("parallaxEnabled", parallaxEnabled)
             putBoolean("gyroParallaxEnabled", gyroParallaxEnabled)
             putFloat("parallaxStrength", parallaxStrength)
@@ -262,8 +295,8 @@ data class WallpaperConfig(
 
             putString("backgroundPath", backgroundImagePath)
             putString("foregroundPath", foregroundImagePath)
-            if (!homeBackgroundPath.isNullOrBlank()) {
-                putString("homeBackgroundPath", homeBackgroundPath)
+            if (!persistedHomeBg.isNullOrBlank()) {
+                putString("homeBackgroundPath", persistedHomeBg)
             }
             // Do not remove homeBackgroundPath when null — Separate Home Wallpaper is managed globally via setHomeBackgroundPath()
 
@@ -310,26 +343,88 @@ data class WallpaperConfig(
         const val PREFS_NAME = "wallpaper_config"
 
         fun getHomeBackgroundPath(context: Context): String? {
-            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val isUnlocked = isUserUnlocked(context)
+            val cePath = if (isUnlocked) {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString("homeBackgroundPath", null)
+                    ?.takeIf { it.isNotBlank() }
+            } else null
+            if (cePath != null && File(cePath).exists()) return cePath
+            return deviceProtectedContext(context)
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getString("homeBackgroundPath", null)
                 ?.takeIf { it.isNotBlank() }
         }
 
         fun setHomeBackgroundPath(context: Context, path: String?) {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit().apply {
-                if (!path.isNullOrBlank()) {
-                    putString("homeBackgroundPath", path)
-                } else {
-                    remove("homeBackgroundPath")
+            val deCtx = deviceProtectedContext(context)
+            val persisted = if (!path.isNullOrBlank()) {
+                persistActiveFile(deCtx, path, "home_bg_active.png") ?: path
+            } else {
+                try { File(File(deCtx.filesDir, "active_wallpaper"), "home_bg_active.png").delete() } catch (_: Exception) {}
+                null
+            }
+            listOf(context, deCtx).distinct().forEach { targetCtx ->
+                if (targetCtx !== deCtx && !isUserUnlocked(context)) return@forEach
+                targetCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                    if (!persisted.isNullOrBlank()) {
+                        putString("homeBackgroundPath", persisted)
+                    } else {
+                        remove("homeBackgroundPath")
+                    }
+                    apply()
                 }
-                apply()
+            }
+        }
+
+        private fun deviceProtectedContext(context: Context): Context {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.createDeviceProtectedStorageContext()
+            } else {
+                context
+            }
+        }
+
+        private fun isUserUnlocked(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+            } else {
+                true
+            }
+        }
+
+        private fun persistActiveFile(deCtx: Context, sourcePath: String?, fileName: String): String? {
+            if (sourcePath.isNullOrBlank()) return null
+            val src = File(sourcePath)
+            if (!src.exists()) return null
+            return try {
+                val dir = File(deCtx.filesDir, "active_wallpaper").apply { mkdirs() }
+                val dest = File(dir, fileName)
+                if (src.absolutePath != dest.absolutePath) {
+                    src.copyTo(dest, overwrite = true)
+                }
+                dest.absolutePath
+            } catch (_: Exception) {
+                sourcePath
             }
         }
 
         fun fromSharedPreferences(context: Context): WallpaperConfig {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return WallpaperConfig(
+            val deCtx = deviceProtectedContext(context)
+            val dePrefs = deCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefs = if (!isUserUnlocked(context)) {
+                dePrefs
+            } else {
+                val cePrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val ceBg = cePrefs.getString("backgroundPath", null)
+                if (!ceBg.isNullOrBlank() && File(ceBg).exists()) {
+                    cePrefs
+                } else {
+                    val deBg = dePrefs.getString("backgroundPath", null)
+                    if (!deBg.isNullOrBlank() && File(deBg).exists()) dePrefs else cePrefs
+                }
+            }
+            val config = WallpaperConfig(
                 fontSize = prefs.getFloat("fontSize", 0.24f),
                 horizontalPos = prefs.getFloat("horizontalPos", 0.48f),
                 verticalPos = prefs.getFloat("verticalPos", 0.24f),
@@ -395,12 +490,13 @@ data class WallpaperConfig(
                 dateLocale = prefs.getString("dateLocale", "") ?: "",
                 dateOrientation = prefs.getString("dateOrientation", "horizontal") ?: "horizontal",
                 liveDisplayTarget = prefs.getString("liveDisplayTarget", "both") ?: "both",
-                unlockTransitionEnabled = prefs.getBoolean("unlockTransitionEnabled", true),
+                unlockTransitionEnabled = prefs.getBoolean("unlockTransitionEnabled", false),
+                motionIntensity = prefs.getFloat("motionIntensity", 1.0f),
                 parallaxEnabled = prefs.getBoolean("parallaxEnabled", false),
                 gyroParallaxEnabled = prefs.getBoolean("gyroParallaxEnabled", false),
                 parallaxStrength = prefs.getFloat("parallaxStrength", 0.5f),
-                wakeClockStyle = prefs.getString("wakeClockStyle", "stretch") ?: "stretch",
-                wakeWallpaperMotion = prefs.getString("wakeWallpaperMotion", "zoom_out") ?: "zoom_out",
+                wakeClockStyle = prefs.getString("wakeClockStyle", "off") ?: "off",
+                wakeWallpaperMotion = prefs.getString("wakeWallpaperMotion", "off") ?: "off",
                 homeMorphEnabled = prefs.getBoolean("homeMorphEnabled", false),
                 homeClockMorphStyle = prefs.getString("homeClockMorphStyle", "default") ?: "default",
                 homeWallpaperMorphStyle = prefs.getString("homeWallpaperMorphStyle", "default") ?: "default",
@@ -416,7 +512,7 @@ data class WallpaperConfig(
                 homeClockOutline = prefs.getBoolean("homeClockOutline", false),
                 homeClockShadow = prefs.getBoolean("homeClockShadow", false),
                 customCutoutEnabled = prefs.getBoolean("customCutoutEnabled", false),
-                wakeSubjectMotion = prefs.getString("wakeSubjectMotion", "sync") ?: "sync",
+                wakeSubjectMotion = prefs.getString("wakeSubjectMotion", "off") ?: "off",
                 wakeSubjectDurationMs = prefs.getInt("wakeSubjectDurationMs", 1000),
                 chargingStyle = prefs.getString("chargingStyle", "off") ?: "off",
                 chargingLayer = prefs.getString("chargingLayer", "both") ?: "both",
@@ -450,6 +546,14 @@ data class WallpaperConfig(
                     emptyList()
                 }
             )
+            if (deCtx !== context && prefs !== dePrefs && isUserUnlocked(context)) {
+                val deBg = dePrefs.getString("backgroundPath", null)
+                val needDeMigration = deBg.isNullOrBlank() || !File(deBg).exists()
+                if (needDeMigration && !config.backgroundPath.isNullOrBlank() && File(config.backgroundPath).exists()) {
+                    config.saveToSharedPreferences(context)
+                }
+            }
+            return config
         }
 
         private val stickerJson = Json { ignoreUnknownKeys = true }

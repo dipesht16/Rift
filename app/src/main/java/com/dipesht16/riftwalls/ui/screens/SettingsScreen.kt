@@ -1064,7 +1064,15 @@ private fun SettingsIconBadge(
 
 @Composable
 private fun QualityPresetOptions(selected: String, onSelect: (String) -> Unit) {
+    val context = LocalContext.current
+    val isLowEnd = remember { AppSettings.isLowEndDevice(context) }
+    val autoSubtitle = if (isLowEnd) {
+        "Low-RAM detected • Crisp compressed previews, native-res apply"
+    } else {
+        "High-end detected • Full quality previews & wallpaper"
+    }
     val options = listOf(
+        Triple("auto", "Auto (Smart)", Triple(autoSubtitle, Icons.Rounded.AutoAwesome, Unit)),
         Triple("high", stringResource(R.string.preset_high), Triple(stringResource(R.string.preset_high_sub), Icons.Rounded.HighQuality, Unit)),
         Triple("balanced", stringResource(R.string.preset_balanced), Triple(stringResource(R.string.preset_balanced_sub), Icons.Rounded.Speed, Unit)),
         Triple("battery_saver", stringResource(R.string.preset_saver), Triple(stringResource(R.string.preset_saver_sub), Icons.Rounded.BatterySaver, Unit))
