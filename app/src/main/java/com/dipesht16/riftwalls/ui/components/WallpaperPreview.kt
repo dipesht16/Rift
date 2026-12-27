@@ -851,7 +851,9 @@ private fun renderHardwareBitmap(
             height,
             PixelFormat.RGBA_8888,
             1,
-            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+                HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or
+                HardwareBuffer.USAGE_CPU_READ_OFTEN
         )
         renderer = HardwareRenderer()
         node = RenderNode("ThumbnailRenderer").apply {
@@ -866,8 +868,15 @@ private fun renderHardwareBitmap(
 
         val image = imageReader.acquireLatestImage() ?: return null
         try {
+            val hwResult = image.hardwareBuffer?.use { hwBuf ->
+                Bitmap.wrapHardwareBuffer(hwBuf, null)?.let { hwBmp ->
+                    hwBmp.copy(Bitmap.Config.ARGB_8888, false).also { hwBmp.recycle() }
+                }
+            }
+            if (hwResult != null) return hwResult
+
             val plane = image.planes[0]
-            val buffer = plane.buffer
+            val buffer = plane.buffer.apply { rewind() }
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
             val rowPadding = rowStride - pixelStride * width

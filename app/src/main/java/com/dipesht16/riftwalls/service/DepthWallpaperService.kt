@@ -1,6 +1,7 @@
 package com.dipesht16.riftwalls.service
 
 import android.app.KeyguardManager
+import android.app.WallpaperColors
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,6 +19,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.service.wallpaper.WallpaperService
@@ -97,6 +99,8 @@ class DepthWallpaperService : WallpaperService() {
         private val homeFadePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private var cachedToneHour: Int = -1
         private var cachedToneFilter: android.graphics.ColorMatrixColorFilter? = null
+        private var cachedWallpaperColors: WallpaperColors? = null
+        private var cachedColorsKey: String? = null
 
         // Screen wake-up animation (Clock stretch/pop + Wallpaper zoom settle)
         private val wakeDurationMs = 420L
@@ -531,8 +535,34 @@ class DepthWallpaperService : WallpaperService() {
                     }
                     loadedWidth = targetW
                     loadedHeight = targetH
+                    if (needBg || needHomeBg) {
+                        cachedWallpaperColors = null
+                        cachedColorsKey = null
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            notifyColorsChanged()
+                        }
+                    }
                     drawWallpaper()
                 }
+            }
+        }
+
+        override fun onComputeColors(): WallpaperColors? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return super.onComputeColors()
+            val homeBmp = homeBackgroundBitmap?.takeIf { !it.isRecycled }
+            val bgBmp = backgroundBitmap?.takeIf { !it.isRecycled }
+            val sourceBmp = homeBmp ?: bgBmp ?: return super.onComputeColors()
+            val key = if (homeBmp != null) "home:$loadedHomeBgPath" else "bg:$loadedBgPath"
+            if (key == cachedColorsKey && cachedWallpaperColors != null) {
+                return cachedWallpaperColors
+            }
+            return try {
+                WallpaperColors.fromBitmap(sourceBmp).also {
+                    cachedColorsKey = key
+                    cachedWallpaperColors = it
+                }
+            } catch (_: Exception) {
+                super.onComputeColors()
             }
         }
 

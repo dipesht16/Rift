@@ -88,6 +88,9 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -297,6 +300,7 @@ fun HomeScreen(
     }
 
     var offlineToastShown by remember { mutableStateOf(false) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
     val offlineCatalogMsg = stringResource(R.string.offline_catalog_error)
     val offlineCachedMsg = stringResource(R.string.offline_cached_snackbar)
     val stillOfflineMsg = stringResource(R.string.offline_still_offline)
@@ -445,137 +449,169 @@ fun HomeScreen(
                             .displayCutoutPadding()
                     ) {
                         when (homeTab) {
-                            0 -> {
-                                // Explore Tab
-                                RemoteGridContent(
-                                    items = allWallpapers,
-                                    gridState = exploreGridState,
-                                    isLoading = isLoadingCatalog && allWallpapers.isEmpty(),
-                                    error = if (allWallpapers.isEmpty()) catalogError else null,
-                                    baseUrl = baseUrl,
-                                    favoriteIds = favoriteRemoteIds,
-                                    topPadding = topHeaderInset + 8.dp,
-                                    onRetry = { scope.launch { loadCatalog(forceRefresh = true) } },
-                                    onToggleFav = { id ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        favoriteRemoteIds = RemoteCatalogRepository.toggleFavorite(context, id)
-                                    },
-                                    onClickItem = ::openRemoteItem
-                                )
-                            }
-
-                            1 -> {
-                                // Collection Tab: group wallpapers of the same category
-                                val grouped = remember(allWallpapers) {
-                                    allWallpapers.groupBy { it.category }.entries.toList()
-                                }
-                                val activeCollection = openedCollection
-                                if (activeCollection == null) {
-                                    when {
-                                        isLoadingCatalog && grouped.isEmpty() -> {
-                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                CircularProgressIndicator(color = AppColors.AccentGold)
+                            0, 1 -> {
+                                val pullRefreshState = rememberPullToRefreshState()
+                                PullToRefreshBox(
+                                    isRefreshing = isPullRefreshing,
+                                    state = pullRefreshState,
+                                    onRefresh = {
+                                        if (!isPullRefreshing) {
+                                            scope.launch {
+                                                isPullRefreshing = true
+                                                try {
+                                                    loadCatalog(forceRefresh = true)
+                                                } finally {
+                                                    isPullRefreshing = false
+                                                }
                                             }
                                         }
-                                        catalogError != null && grouped.isEmpty() -> {
-                                            RemoteGridContent(
-                                                items = emptyList(),
-                                                gridState = collectionGridState,
-                                                isLoading = false,
-                                                error = catalogError,
-                                                baseUrl = baseUrl,
-                                                favoriteIds = favoriteRemoteIds,
-                                                topPadding = topHeaderInset + 8.dp,
-                                                onRetry = { scope.launch { loadCatalog(forceRefresh = true) } },
-                                                onToggleFav = {},
-                                                onClickItem = {}
-                                            )
+                                    },
+                                    indicator = {
+                                        PullToRefreshDefaults.Indicator(
+                                            state = pullRefreshState,
+                                            isRefreshing = isPullRefreshing,
+                                            color = AppColors.AccentGold,
+                                            containerColor = AppColors.SecondaryBg,
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .padding(top = topHeaderInset)
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    if (homeTab == 0) {
+                                        // Explore Tab
+                                        RemoteGridContent(
+                                            items = allWallpapers,
+                                            gridState = exploreGridState,
+                                            isLoading = isLoadingCatalog && allWallpapers.isEmpty(),
+                                            error = if (allWallpapers.isEmpty()) catalogError else null,
+                                            baseUrl = baseUrl,
+                                            favoriteIds = favoriteRemoteIds,
+                                            topPadding = topHeaderInset + 8.dp,
+                                            onRetry = { scope.launch { loadCatalog(forceRefresh = true) } },
+                                            onToggleFav = { id ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                favoriteRemoteIds = RemoteCatalogRepository.toggleFavorite(context, id)
+                                            },
+                                            onClickItem = ::openRemoteItem
+                                        )
+                                    } else {
+                                        // Collection Tab: group wallpapers of the same category
+                                        val grouped = remember(allWallpapers) {
+                                            allWallpapers.groupBy { it.category }.entries.toList()
                                         }
-                                        grouped.isEmpty() -> {
-                                            CenteredEmptyText(
-                                                title = stringResource(R.string.home_empty_collections_title),
-                                                subtitle = stringResource(R.string.home_empty_collections_sub)
-                                            )
-                                        }
-                                        else -> {
-                                            LazyVerticalGrid(
-                                                state = collectionGridState,
-                                                columns = GridCells.Fixed(2),
-                                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topHeaderInset + 8.dp, bottom = 110.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                                modifier = Modifier.fillMaxSize()
-                                            ) {
-                                                items(grouped, key = { it.key }) { (category, list) ->
-                                                    CollectionGroupCard(
-                                                        category = category,
-                                                        items = list,
+                                        val activeCollection = openedCollection
+                                        if (activeCollection == null) {
+                                            when {
+                                                isLoadingCatalog && grouped.isEmpty() -> {
+                                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                        CircularProgressIndicator(color = AppColors.AccentGold)
+                                                    }
+                                                }
+                                                catalogError != null && grouped.isEmpty() -> {
+                                                    RemoteGridContent(
+                                                        items = emptyList(),
+                                                        gridState = collectionGridState,
+                                                        isLoading = false,
+                                                        error = catalogError,
                                                         baseUrl = baseUrl,
-                                                        onClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            openedCollection = category
-                                                        }
+                                                        favoriteIds = favoriteRemoteIds,
+                                                        topPadding = topHeaderInset + 8.dp,
+                                                        onRetry = { scope.launch { loadCatalog(forceRefresh = true) } },
+                                                        onToggleFav = {},
+                                                        onClickItem = {}
                                                     )
                                                 }
+                                                grouped.isEmpty() -> {
+                                                    CenteredEmptyText(
+                                                        title = stringResource(R.string.home_empty_collections_title),
+                                                        subtitle = stringResource(R.string.home_empty_collections_sub)
+                                                    )
+                                                }
+                                                else -> {
+                                                    LazyVerticalGrid(
+                                                        state = collectionGridState,
+                                                        columns = GridCells.Fixed(2),
+                                                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topHeaderInset + 8.dp, bottom = 110.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                        modifier = Modifier.fillMaxSize()
+                                                    ) {
+                                                        items(grouped, key = { it.key }) { (category, list) ->
+                                                            CollectionGroupCard(
+                                                                category = category,
+                                                                items = list,
+                                                                baseUrl = baseUrl,
+                                                                onClick = {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    openedCollection = category
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            val collectionItems = remember(allWallpapers, activeCollection) {
+                                                allWallpapers.filter { it.category == activeCollection }
+                                            }
+                                            Column(modifier = Modifier.fillMaxSize()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 16.dp, end = 16.dp, top = topHeaderInset + 6.dp, bottom = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .height(34.dp)
+                                                            .liquidGlass(shape = RoundedCornerShape(50))
+                                                            .clickable {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                openedCollection = null
+                                                            }
+                                                            .padding(horizontal = 12.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                            contentDescription = "All Collections",
+                                                            tint = AppColors.TextPrimary,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Text(
+                                                            text = activeCollection,
+                                                            color = AppColors.TextPrimary,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = stringResource(R.string.home_collection_count, collectionItems.size),
+                                                        color = AppColors.TextMuted,
+                                                        fontSize = 12.sp
+                                                    )
+                                                }
+                                                RemoteGridContent(
+                                                    items = collectionItems,
+                                                    gridState = collectionGridState,
+                                                    isLoading = false,
+                                                    error = null,
+                                                    baseUrl = baseUrl,
+                                                    favoriteIds = favoriteRemoteIds,
+                                                    onRetry = {},
+                                                    onToggleFav = { id ->
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        favoriteRemoteIds = RemoteCatalogRepository.toggleFavorite(context, id)
+                                                    },
+                                                    onClickItem = ::openRemoteItem
+                                                )
                                             }
                                         }
                                     }
-                                } else {
-                                    val collectionItems = remember(allWallpapers, activeCollection) {
-                                        allWallpapers.filter { it.category == activeCollection }
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 16.dp, end = 16.dp, top = topHeaderInset + 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .height(34.dp)
-                                                .liquidGlass(shape = RoundedCornerShape(50))
-                                                .clickable {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    openedCollection = null
-                                                }
-                                                .padding(horizontal = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                                contentDescription = "All Collections",
-                                                tint = AppColors.TextPrimary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = activeCollection,
-                                                color = AppColors.TextPrimary,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                        Text(
-                                            text = stringResource(R.string.home_collection_count, collectionItems.size),
-                                            color = AppColors.TextMuted,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    RemoteGridContent(
-                                        items = collectionItems,
-                                        gridState = collectionGridState,
-                                        isLoading = false,
-                                        error = null,
-                                        baseUrl = baseUrl,
-                                        favoriteIds = favoriteRemoteIds,
-                                        onRetry = {},
-                                        onToggleFav = { id ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            favoriteRemoteIds = RemoteCatalogRepository.toggleFavorite(context, id)
-                                        },
-                                        onClickItem = ::openRemoteItem
-                                    )
                                 }
                             }
 
