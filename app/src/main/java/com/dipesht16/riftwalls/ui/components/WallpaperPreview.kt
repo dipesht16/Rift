@@ -1,5 +1,5 @@
 package com.dipesht16.riftwalls.ui.components
-
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -27,6 +27,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
@@ -54,6 +55,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -110,11 +112,20 @@ fun WallpaperPreview(
     showFrame: Boolean = true,
     showGrid: Boolean = false,
     wakeReplayToken: Int = 0,
+    customTextReplayToken: Int = 0,
     previewHomeFraming: Boolean = false,
     previewTonePreset: String = "auto"
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+
+    val hasOriginalFile = remember(data.originalImagePath) {
+        data.originalImagePath != null && File(data.originalImagePath).exists()
+    }
+    val hasForegroundFile = remember(data.foregroundImagePath) {
+        data.foregroundImagePath != null && File(data.foregroundImagePath).exists()
+    }
+    val hasSubjectLayer = config.depthEnabled && hasOriginalFile && hasForegroundFile
 
     val previewContent: @Composable () -> Unit = {
         BoxWithConstraints(
@@ -153,63 +164,149 @@ fun WallpaperPreview(
             val pShiftY = if (gyroPreviewActive) tiltY * maxPreviewShiftPx else 0f
             val pScalePad = if (gyroPreviewActive) 0.08f * strength else 0f
 
+            val bgWakeMode = config.wakeWallpaperMotion
+            val rawSubjMode = config.wakeSubjectMotion
+            val fgWakeMode = if (rawSubjMode == "sync") bgWakeMode else rawSubjMode
+
+            val clockDurMs = if (config.wakeClockStyle == "off") 0 else config.wakeClockDurationMs.coerceIn(500, 5000)
+            val bgWallDurMs = if (bgWakeMode == "off") 0 else config.wakeWallpaperDurationMs.coerceIn(500, 5000)
+            val fgWallDurMs = when {
+                fgWakeMode == "off" -> 0
+                rawSubjMode == "sync" -> config.wakeWallpaperDurationMs.coerceIn(500, 5000)
+                else -> config.wakeSubjectDurationMs.coerceIn(500, 5000)
+            }
+            val hasCustomTextWake = config.customTextEnabled && config.customText.isNotBlank() && config.customTextAnimStyle != "off"
+            val customTextDelayMs = if (hasCustomTextWake) config.customTextAnimDelayMs.coerceIn(0, 2000) else 0
+            val customTextDurMs = if (hasCustomTextWake) config.customTextAnimDurationMs.coerceIn(500, 5000) else 0
+            val customTextTotalMs = if (hasCustomTextWake) customTextDelayMs + customTextDurMs else 0
+
+            val totalMs = maxOf(clockDurMs, bgWallDurMs, fgWallDurMs, customTextTotalMs, 1)
             val wakeAnim = remember { Animatable(1f) }
+            var handledWakeToken by remember { mutableIntStateOf(wakeReplayToken) }
             LaunchedEffect(wakeReplayToken) {
-                if (wakeReplayToken > 0) {
+                if (wakeReplayToken > 0 && wakeReplayToken != handledWakeToken) {
+                    handledWakeToken = wakeReplayToken
                     wakeAnim.snapTo(0f)
-                    wakeAnim.animateTo(1f, animationSpec = tween(durationMillis = 420, easing = LinearEasing))
+                    wakeAnim.animateTo(1f, animationSpec = tween(durationMillis = totalMs, easing = LinearEasing))
                 }
             }
-            val wakeT = wakeAnim.value.coerceIn(0f, 1f)
-            val isWakePlaying = wakeReplayToken > 0 && wakeT < 0.999f
+
+            val customTextSoloAnim = remember { Animatable(1f) }
+            var handledCustomTextToken by remember { mutableIntStateOf(customTextReplayToken) }
+            LaunchedEffect(customTextReplayToken) {
+                if (customTextReplayToken > 0 && customTextReplayToken != handledCustomTextToken) {
+                    handledCustomTextToken = customTextReplayToken
+                    val soloTotal = maxOf(customTextTotalMs, 1)
+                    customTextSoloAnim.snapTo(0f)
+                    customTextSoloAnim.animateTo(1f, animationSpec = tween(durationMillis = soloTotal, easing = LinearEasing))
+                }
+            }
+
+            val wakeProgress = wakeAnim.value.coerceIn(0f, 1f)
+            val isWakePlaying = wakeReplayToken > 0 && wakeProgress < 0.999f
+            val wakeT = if (clockDurMs > 0) (wakeProgress * totalMs / clockDurMs).coerceIn(0f, 1f) else 1f
+            val bgWallT = if (bgWallDurMs > 0) (wakeProgress * totalMs / bgWallDurMs).coerceIn(0f, 1f) else 1f
+            val fgWallT = if (fgWallDurMs > 0) (wakeProgress * totalMs / fgWallDurMs).coerceIn(0f, 1f) else 1f
+
+            val isCustomTextSoloPlaying = customTextReplayToken > 0 && customTextSoloAnim.value < 0.999f
+            val customTextAnimT = when {
+                !hasCustomTextWake || customTextDurMs <= 0 -> 1f
+                isCustomTextSoloPlaying -> {
+                    val elapsed = customTextSoloAnim.value * customTextTotalMs
+                    ((elapsed - customTextDelayMs) / customTextDurMs.toFloat()).coerceIn(0f, 1f)
+                }
+                isWakePlaying -> {
+                    val elapsed = wakeProgress * totalMs
+                    ((elapsed - customTextDelayMs) / customTextDurMs.toFloat()).coerceIn(0f, 1f)
+                }
+                else -> 1f
+            }
             val invWake = 1f - wakeT
-            val easedWake = 1f - invWake * invWake * invWake
+            val easedWake = 1f - invWake * invWake * invWake * invWake
+            val invBg = 1f - bgWallT
+            val easedBg = 1f - invBg * invBg * invBg * invBg
+            val invFg = 1f - fgWallT
+            val easedFg = 1f - invFg * invFg * invFg * invFg
 
-            val wakeBgExtra = if (isWakePlaying) {
-                when (config.wakeWallpaperMotion) {
-                    "zoom_out" -> 0.045f * (1f - easedWake)
-                    "zoom_in" -> 0.036f * easedWake
-                    "drift", "rise" -> 0.045f
+            val bgAnimActive = isWakePlaying && bgWallT < 1f
+            val fgAnimActive = isWakePlaying && fgWallT < 1f
+            val bgRem = 1f - easedBg
+            val fgRem = 1f - easedFg
+
+            val wakeBgExtra = if (bgAnimActive) {
+                when (bgWakeMode) {
+                    "zoom_out" -> 0.055f * bgRem
+                    "zoom_in" -> 0.042f * easedBg
+                    "drift", "drift_right", "rise", "drop" -> 0.055f * bgRem
+                    "tilt_cw", "tilt_ccw" -> 0.075f * bgRem
+                    "fade_in" -> 0.032f * bgRem
                     else -> 0f
                 }
             } else 0f
-            val wakeFgExtra = if (isWakePlaying) {
-                when (config.wakeWallpaperMotion) {
-                    "zoom_out" -> 0.065f * (1f - easedWake)
-                    "zoom_in" -> 0.052f * easedWake
-                    "drift", "rise" -> 0.055f
+            val wakeFgExtra = if (fgAnimActive) {
+                when (fgWakeMode) {
+                    "zoom_out" -> 0.075f * fgRem
+                    "zoom_in" -> 0.058f * easedFg
+                    "drift", "drift_right", "rise", "drop" -> 0.055f * fgRem
+                    "tilt_cw", "tilt_ccw" -> 0.06f * fgRem
+                    "fade_in" -> 0.036f * fgRem
                     else -> 0f
                 }
             } else 0f
 
-            val wakeBgShiftX = if (isWakePlaying && config.wakeWallpaperMotion == "drift") {
-                -widthPx * 0.035f * (1f - easedWake)
-            } else 0f
-            val wakeBgShiftY = if (isWakePlaying) {
-                when (config.wakeWallpaperMotion) {
-                    "drift" -> heightPx * 0.015f * (1f - easedWake)
-                    "rise" -> heightPx * 0.025f * (1f - easedWake)
-                    else -> 0f
-                }
-            } else 0f
-            val wakeFgShiftX = if (isWakePlaying && config.wakeWallpaperMotion == "drift") {
-                -widthPx * 0.055f * (1f - easedWake)
-            } else 0f
-            val wakeFgShiftY = if (isWakePlaying) {
-                when (config.wakeWallpaperMotion) {
-                    "drift" -> heightPx * 0.025f * (1f - easedWake)
-                    "rise" -> heightPx * 0.040f * (1f - easedWake)
-                    else -> 0f
-                }
-            } else 0f
+            val wakeBgShiftX = when {
+                bgAnimActive && bgWakeMode == "drift" -> -widthPx * 0.042f * bgRem
+                bgAnimActive && bgWakeMode == "drift_right" -> widthPx * 0.042f * bgRem
+                else -> 0f
+            }
+            val wakeBgShiftY = when {
+                bgAnimActive && (bgWakeMode == "drift" || bgWakeMode == "drift_right") -> heightPx * 0.016f * bgRem
+                bgAnimActive && bgWakeMode == "rise" -> heightPx * 0.028f * bgRem
+                bgAnimActive && bgWakeMode == "drop" -> -heightPx * 0.028f * bgRem
+                else -> 0f
+            }
+            val wakeBgRotateDeg = when {
+                bgAnimActive && bgWakeMode == "tilt_cw" -> 2.4f * bgRem
+                bgAnimActive && bgWakeMode == "tilt_ccw" -> -2.4f * bgRem
+                else -> 0f
+            }
+            val wakeBgAlpha = if (bgAnimActive && bgWakeMode == "fade_in") {
+                (0.15f + 0.85f * easedBg).coerceIn(0f, 1f)
+            } else 1f
+
+            val wakeFgShiftX = when {
+                fgAnimActive && fgWakeMode == "drift" -> -widthPx * 0.062f * fgRem
+                fgAnimActive && fgWakeMode == "drift_right" -> widthPx * 0.062f * fgRem
+                else -> 0f
+            }
+            val wakeFgShiftY = when {
+                fgAnimActive && (fgWakeMode == "drift" || fgWakeMode == "drift_right") -> heightPx * 0.026f * fgRem
+                fgAnimActive && fgWakeMode == "rise" -> heightPx * 0.048f * fgRem
+                fgAnimActive && fgWakeMode == "drop" -> -heightPx * 0.042f * fgRem
+                else -> 0f
+            }
+            val wakeFgRotateDeg = when {
+                fgAnimActive && fgWakeMode == "tilt_cw" -> 3.0f * fgRem
+                fgAnimActive && fgWakeMode == "tilt_ccw" -> -3.0f * fgRem
+                else -> 0f
+            }
+            val wakeFgAlpha = if (fgAnimActive && fgWakeMode == "fade_in") {
+                (0.08f + 0.92f * easedFg).coerceIn(0f, 1f)
+            } else 1f
 
             var clockWakeScaleX = 1f
             var clockWakeScaleY = 1f
             var clockWakeAlpha = 1f
             var clockWakeTranslateY = 0f
             var clockWakeRotateDeg = 0f
-            if (isWakePlaying) {
+            val isStretchDown = isWakePlaying && config.wakeClockStyle == "stretch_down" && wakeT < 1f
+            val isCurtainReveal = isWakePlaying && config.wakeClockStyle == "curtain" && wakeT < 1f
+            if (isWakePlaying && wakeT < 1f) {
                 when (config.wakeClockStyle) {
+                    "curtain" -> {
+                        clockWakeTranslateY = heightPx * 0.022f * (1f - easedWake)
+                        clockWakeAlpha = (0.45f + 0.55f * easedWake).coerceIn(0f, 1f)
+                    }
                     "stretch" -> {
                         val rem = 1f - easedWake
                         clockWakeScaleY = 1f + 0.14f * rem
@@ -222,6 +319,12 @@ fun WallpaperPreview(
                         clockWakeScaleY = rawPop
                         clockWakeAlpha = (0.35f + 0.65f * (wakeT * 2.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
                     }
+                    "elastic" -> {
+                        val rawBounce = 1f - 0.30f * exp(-5.0f * wakeT) * cos(10.5f * wakeT)
+                        clockWakeScaleX = rawBounce
+                        clockWakeScaleY = rawBounce
+                        clockWakeAlpha = (0.20f + 0.80f * (wakeT * 2.5f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                    }
                     "rise" -> {
                         val rem = 1f - easedWake
                         clockWakeTranslateY = heightPx * 0.038f * rem
@@ -229,6 +332,34 @@ fun WallpaperPreview(
                         clockWakeScaleX = s
                         clockWakeScaleY = s
                         clockWakeAlpha = (0.25f + 0.75f * easedWake).coerceIn(0f, 1f)
+                    }
+                    "drop" -> {
+                        val springY = exp(-5.8f * wakeT) * cos(6.2f * wakeT)
+                        clockWakeTranslateY = -heightPx * 0.044f * springY
+                        val s = 0.96f + 0.04f * easedWake
+                        clockWakeScaleX = s
+                        clockWakeScaleY = s
+                        clockWakeAlpha = (0.20f + 0.80f * (wakeT * 2.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+                    }
+                    "zoom_focus" -> {
+                        val rem = 1f - easedWake
+                        val s = 1f + 0.22f * rem
+                        clockWakeScaleX = s
+                        clockWakeScaleY = s
+                        clockWakeAlpha = (0.18f + 0.82f * easedWake).coerceIn(0f, 1f)
+                    }
+                    "expand_x" -> {
+                        val rem = 1f - easedWake
+                        clockWakeScaleX = 0.52f + 0.48f * easedWake
+                        clockWakeScaleY = 1f + 0.05f * rem
+                        clockWakeAlpha = (0.25f + 0.75f * easedWake).coerceIn(0f, 1f)
+                    }
+                    "swing" -> {
+                        val rem = 1f - easedWake
+                        clockWakeScaleY = 0.16f + 0.84f * easedWake
+                        clockWakeScaleX = 0.94f + 0.06f * easedWake
+                        clockWakeRotateDeg = 5.5f * rem
+                        clockWakeAlpha = (0.20f + 0.80f * easedWake).coerceIn(0f, 1f)
                     }
                     "tilt" -> {
                         val springDecay = exp(-6.0f * wakeT) * cos(7.0f * wakeT)
@@ -258,6 +389,8 @@ fun WallpaperPreview(
                     val s = activePhotoScale.coerceIn(1f, 3f) * (1f + pScalePad + wakeBgExtra)
                     scaleX = s
                     scaleY = s
+                    rotationZ = wakeBgRotateDeg
+                    alpha = wakeBgAlpha
                     translationX = activePhotoOffX * widthPx * 0.5f + pShiftX * 0.4f + wakeBgShiftX
                     translationY = activePhotoOffY * heightPx * 0.5f + pShiftY * 0.4f + wakeBgShiftY
                 }
@@ -268,6 +401,8 @@ fun WallpaperPreview(
                     val s = activePhotoScale.coerceIn(1f, 3f) * (1f + pScalePad + wakeFgExtra)
                     scaleX = s
                     scaleY = s
+                    rotationZ = wakeFgRotateDeg
+                    alpha = wakeFgAlpha
                     translationX = activePhotoOffX * widthPx * 0.5f + pShiftX * 1.0f + wakeFgShiftX
                     translationY = activePhotoOffY * heightPx * 0.5f + pShiftY * 1.0f + wakeFgShiftY
                 }
@@ -293,7 +428,7 @@ fun WallpaperPreview(
             }
 
             // Layer 1: Background Image or Placeholder
-            if (data.originalImagePath != null && File(data.originalImagePath).exists()) {
+            if (hasOriginalFile && data.originalImagePath != null) {
                 val bgRequest = remember(data.originalImagePath, coilTargetWidthPx) {
                     ImageRequest.Builder(context)
                         .data(File(data.originalImagePath))
@@ -402,27 +537,48 @@ fun WallpaperPreview(
                             translationY = pShiftY * 0.7f + clockWakeTranslateY
                             rotationZ = clockWakeRotateDeg
                             scaleX = clockWakeScaleX
-                            scaleY = clockWakeScaleY
+                            scaleY = if (isStretchDown) 0.38f + 0.62f * easedWake else clockWakeScaleY
                             alpha = clockWakeAlpha
                             transformOrigin = TransformOrigin(
                                 config.horizontalPos.coerceIn(0f, 1f),
-                                config.verticalPos.coerceIn(0f, 1f)
+                                if (isStretchDown && size.height > 0f) {
+                                    ClockGlassRenderer.clockTopY(
+                                        size.width.roundToInt(), size.height.roundToInt(),
+                                        config, typeface, timeText
+                                    ) / size.height
+                                } else config.verticalPos.coerceIn(0f, 1f)
                             )
                         }
                 ) {
                     drawIntoCanvas { canvas ->
-                        ClockGlassRenderer.drawClockLayer(
-                            canvas = canvas.nativeCanvas,
-                            canvasWidth = size.width.roundToInt(),
-                            canvasHeight = size.height.roundToInt(),
-                            density = densityPx,
-                            timeText = timeText,
-                            config = config,
-                            typeface = typeface,
-                            backgroundBitmap = bgForClock,
-                            pass = clockPass,
-                            animPhase = animPhase
-                        )
+                        val nc = canvas.nativeCanvas
+                        val saved = nc.save()
+                        if (isCurtainReveal) {
+                            val box = ClockGlassRenderer.clockBox(
+                                size.width.roundToInt(), size.height.roundToInt(),
+                                config, typeface, timeText
+                            )
+                            val pad = 18f * densityPx
+                            val fullH = (box.height() + pad * 2f).coerceAtLeast(1f)
+                            val clipTop = (box.bottom + pad) - fullH * easedWake
+                            nc.clipRect(0f, clipTop, size.width, size.height)
+                        }
+                        val drawDigits: () -> Unit = {
+                            ClockGlassRenderer.drawClockLayer(
+                                canvas = nc,
+                                canvasWidth = size.width.roundToInt(),
+                                canvasHeight = size.height.roundToInt(),
+                                density = densityPx,
+                                timeText = timeText,
+                                config = config,
+                                typeface = typeface,
+                                backgroundBitmap = bgForClock,
+                                pass = clockPass,
+                                animPhase = animPhase
+                            )
+                        }
+                        drawDigits()
+                        nc.restoreToCount(saved)
                     }
                 }
             }
@@ -460,11 +616,7 @@ fun WallpaperPreview(
             }
 
             // Layer 3: Foreground transparent cutout subject
-            if (config.depthEnabled &&
-                data.originalImagePath != null &&
-                data.foregroundImagePath != null &&
-                File(data.foregroundImagePath).exists()
-            ) {
+            if (hasSubjectLayer && data.foregroundImagePath != null) {
                 val fgRequest = remember(data.foregroundImagePath, coilTargetWidthPx) {
                     ImageRequest.Builder(context)
                         .data(File(data.foregroundImagePath))
@@ -498,27 +650,48 @@ fun WallpaperPreview(
                             translationY = pShiftY * 0.7f + clockWakeTranslateY
                             rotationZ = clockWakeRotateDeg
                             scaleX = clockWakeScaleX
-                            scaleY = clockWakeScaleY
+                            scaleY = if (isStretchDown) 0.38f + 0.62f * easedWake else clockWakeScaleY
                             alpha = clockWakeAlpha
                             transformOrigin = TransformOrigin(
                                 config.horizontalPos.coerceIn(0f, 1f),
-                                config.verticalPos.coerceIn(0f, 1f)
+                                if (isStretchDown && size.height > 0f) {
+                                    ClockGlassRenderer.clockTopY(
+                                        size.width.roundToInt(), size.height.roundToInt(),
+                                        config, typeface, timeText
+                                    ) / size.height
+                                } else config.verticalPos.coerceIn(0f, 1f)
                             )
                         }
                 ) {
                     drawIntoCanvas { canvas ->
-                        ClockGlassRenderer.drawClockLayer(
-                            canvas = canvas.nativeCanvas,
-                            canvasWidth = size.width.roundToInt(),
-                            canvasHeight = size.height.roundToInt(),
-                            density = densityPx,
-                            timeText = timeText,
-                            config = config,
-                            typeface = typeface,
-                            backgroundBitmap = bgForClock,
-                            pass = ClockDrawPass.FRONT_ONLY,
-                            animPhase = animPhase
-                        )
+                        val nc = canvas.nativeCanvas
+                        val saved = nc.save()
+                        if (isCurtainReveal) {
+                            val box = ClockGlassRenderer.clockBox(
+                                size.width.roundToInt(), size.height.roundToInt(),
+                                config, typeface, timeText
+                            )
+                            val pad = 18f * densityPx
+                            val fullH = (box.height() + pad * 2f).coerceAtLeast(1f)
+                            val clipTop = (box.bottom + pad) - fullH * easedWake
+                            nc.clipRect(0f, clipTop, size.width, size.height)
+                        }
+                        val drawDigits: () -> Unit = {
+                            ClockGlassRenderer.drawClockLayer(
+                                canvas = nc,
+                                canvasWidth = size.width.roundToInt(),
+                                canvasHeight = size.height.roundToInt(),
+                                density = densityPx,
+                                timeText = timeText,
+                                config = config,
+                                typeface = typeface,
+                                backgroundBitmap = bgForClock,
+                                pass = ClockDrawPass.FRONT_ONLY,
+                                animPhase = animPhase
+                            )
+                        }
+                        drawDigits()
+                        nc.restoreToCount(saved)
                     }
                 }
             }
@@ -622,15 +795,15 @@ fun WallpaperPreview(
                 }
             }
 
-            // Layer 5: Custom Text / Second Widget Slot
+            // Layer 5: Custom Text / Second Widget Slot (own font + own 120Hz animation)
             if (config.customTextEnabled && config.customText.isNotBlank()) {
                 val batteryPct = remember(config.customTextEnabled, config.customText) {
                     if (config.customText.contains("{BATTERY}", ignoreCase = true)) {
                         ClockGlassRenderer.readBatteryPercent(context)
                     } else null
                 }
-                val customTypeface = remember(config.dateFont) {
-                    FontHelper.getTypeface(context, config.dateFont)
+                val customTypeface = remember(config.customTextFont) {
+                    FontHelper.getTypeface(context, config.customTextFont)
                 }
                 val densityPx = density.density
                 Canvas(
@@ -638,15 +811,7 @@ fun WallpaperPreview(
                         .fillMaxSize()
                         .graphicsLayer {
                             translationX = pShiftX * 0.7f
-                            translationY = pShiftY * 0.7f + clockWakeTranslateY
-                            rotationZ = clockWakeRotateDeg
-                            scaleX = clockWakeScaleX
-                            scaleY = clockWakeScaleY
-                            alpha = clockWakeAlpha
-                            transformOrigin = TransformOrigin(
-                                config.horizontalPos.coerceIn(0f, 1f),
-                                config.verticalPos.coerceIn(0f, 1f)
-                            )
+                            translationY = pShiftY * 0.7f
                         }
                 ) {
                     drawIntoCanvas { canvas ->
@@ -660,7 +825,8 @@ fun WallpaperPreview(
                             typeface = customTypeface,
                             backgroundBitmap = bgForClock,
                             batteryPercent = batteryPct,
-                            animPhase = animPhase
+                            animPhase = animPhase,
+                            animProgress = customTextAnimT
                         )
                     }
                 }
@@ -820,6 +986,24 @@ fun renderProjectThumbnail(
                 backgroundBitmap = bgForClock,
                 alignTop = true,
                 dateTypeface = thumbDateTypeface
+            )
+        }
+
+        if (config.customTextEnabled && config.customText.isNotBlank()) {
+            val thumbCustomTypeface = FontHelper.getTypeface(context, config.customTextFont)
+            val thumbBattery = if (config.customText.contains("{BATTERY}", ignoreCase = true)) {
+                ClockGlassRenderer.readBatteryPercent(context)
+            } else null
+            ClockGlassRenderer.drawCustomTextLayer(
+                canvas = canvas,
+                canvasWidth = width,
+                canvasHeight = resolvedHeight,
+                density = density,
+                rawText = config.customText,
+                config = config,
+                typeface = thumbCustomTypeface,
+                backgroundBitmap = bgForClock,
+                batteryPercent = thumbBattery
             )
         }
     }

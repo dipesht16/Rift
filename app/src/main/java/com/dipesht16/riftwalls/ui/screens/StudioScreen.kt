@@ -1,11 +1,12 @@
 package com.dipesht16.riftwalls.ui.screens
 
+import android.app.Activity
 import android.app.WallpaperManager
+import android.provider.MediaStore
 import android.content.ComponentName
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -114,6 +115,9 @@ import com.dipesht16.riftwalls.data.repository.ProjectRepository
 import com.dipesht16.riftwalls.data.service.BatteryOptimizationHelper
 import com.dipesht16.riftwalls.data.service.FileManager
 import com.dipesht16.riftwalls.data.service.SegmentationService
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Layers
 import com.dipesht16.riftwalls.service.DepthWallpaperService
 import com.dipesht16.riftwalls.ui.components.ApplyWallpaperBottomSheet
 import com.dipesht16.riftwalls.ui.components.DateSettingsTabContent
@@ -123,6 +127,8 @@ import com.dipesht16.riftwalls.ui.components.WallpaperApplyTarget
 import com.dipesht16.riftwalls.ui.components.DateTabContent
 import com.dipesht16.riftwalls.ui.components.DepthSliderRow
 import com.dipesht16.riftwalls.ui.components.FontFamilyPickerSection
+import com.dipesht16.riftwalls.ui.components.ImageColorPickerDialog
+import com.dipesht16.riftwalls.ui.components.PickFromImageButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassAlertDialog
 import com.dipesht16.riftwalls.ui.components.LiquidGlassIconButton
 import com.dipesht16.riftwalls.ui.components.LiquidGlassPillBar
@@ -195,24 +201,36 @@ fun StudioScreen(
             isDownloadingModel = downloading
         }
     }
+    LaunchedEffect(savedProjectId) {
+        val id = savedProjectId ?: return@LaunchedEffect
+        repo.getAllProjects().find { it.id == id }?.let { latest ->
+            savedProjectRecord = latest
+        }
+    }
     var initialData by remember { mutableStateOf(wallpaperData) }
     var initialConfig by remember { mutableStateOf(wallpaperConfig) }
-    val hasUnsavedChanges = wallpaperData != initialData || wallpaperConfig != initialConfig
+    val hasUnsavedChanges = savedProjectRecord?.let { saved ->
+        wallpaperData.originalImagePath != saved.originalImagePath ||
+            wallpaperData.foregroundImagePath != saved.foregroundImagePath ||
+            WallpaperProject.encodeConfig(wallpaperConfig) != saved.configJson
+    } ?: (wallpaperData != initialData || wallpaperConfig != initialConfig)
     val backdrop = rememberLayerBackdrop()
     val tabScrollState = rememberScrollState()
     val tabBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
     val density = LocalDensity.current
 
-    var isDraggingPill by remember { mutableStateOf(false) }
-    var dragPillCenterX by remember { mutableFloatStateOf(0f) }
     var tabViewportWidthPx by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(selectedTabIndex, tabBounds[selectedTabIndex]) {
+    LaunchedEffect(selectedTabIndex, tabBounds[selectedTabIndex], tabViewportWidthPx) {
         val bounds = tabBounds[selectedTabIndex] ?: return@LaunchedEffect
-        if (!isDraggingPill) {
-            val targetScroll = (bounds.first - 140f).roundToInt().coerceAtLeast(0)
-            tabScrollState.animateScrollTo(targetScroll)
+        val targetScroll = if (tabViewportWidthPx > 0f) {
+            (bounds.first + bounds.second * 0.5f - tabViewportWidthPx * 0.5f)
+                .roundToInt()
+                .coerceIn(0, tabScrollState.maxValue)
+        } else {
+            (bounds.first - 140f).roundToInt().coerceAtLeast(0)
         }
+        tabScrollState.animateScrollTo(targetScroll)
     }
 
     val tabBasics = stringResource(R.string.tab_basics)
@@ -226,14 +244,36 @@ fun StudioScreen(
         listOf(tabBasics, tabTypography, tabEffects, tabTransform, tabDate, tabDateStyle, tabStickers)
     }
 
+    val currentWallpaperData by androidx.compose.runtime.rememberUpdatedState(wallpaperData)
+    val currentWallpaperConfig by androidx.compose.runtime.rememberUpdatedState(wallpaperConfig)
+
+    fun launchGalleryImagePicker(launcher: androidx.activity.result.ActivityResultLauncher<Intent>) {
+        val galleryIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            launcher.launch(galleryIntent)
+        } catch (_: Exception) {
+            val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            launcher.launch(Intent.createChooser(fallback, "Select Image"))
+        }
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isLoading = true
             loadingText = "Loading image..."
             try {
+                val curData = currentWallpaperData
+                val curCfg = currentWallpaperConfig
                 val metrics = context.resources.displayMetrics
                 val savedPath = FileManager.saveImageFromUri(
                     context = context,
@@ -247,30 +287,47 @@ fun StudioScreen(
                     targetScreenW = metrics.widthPixels,
                     targetScreenH = metrics.heightPixels
                 )
-                loadingText = "Detecting subject..."
-                val maskPath = SegmentationService.segmentSubject(context, canvasPath)
+                val skipAutoCutout = curCfg.customCutoutEnabled
+                val maskPath = if (skipAutoCutout) {
+                    // Keep any already-imported custom PNG if swapping background; otherwise no cutout
+                    curData.foregroundImagePath?.takeIf { File(it).exists() }
+                } else {
+                    loadingText = "Detecting subject..."
+                    SegmentationService.segmentSubject(context, canvasPath)
+                }
 
                 // Clean up previous images only if not belonging to an existing saved project
                 if (existingProject == null) {
-                    if (wallpaperData.sourceImagePath != wallpaperData.originalImagePath) {
-                        FileManager.deleteImage(wallpaperData.sourceImagePath)
+                    if (curData.sourceImagePath != curData.originalImagePath) {
+                        FileManager.deleteImage(curData.sourceImagePath)
                     }
-                    FileManager.deleteImage(wallpaperData.originalImagePath)
-                    FileManager.deleteImage(wallpaperData.foregroundImagePath)
+                    FileManager.deleteImage(curData.originalImagePath)
+                    if (!skipAutoCutout) {
+                        FileManager.deleteImage(curData.foregroundImagePath)
+                    }
                 }
 
                 onDataChanged(
-                    wallpaperData.copy(
+                    curData.copy(
                         originalImagePath = canvasPath,
                         sourceImagePath = savedPath,
                         foregroundImagePath = maskPath
                     )
                 )
                 isLoading = false
-                if (maskPath != null) {
-                    snackbarHostState.showSnackbar("Subject isolated and loaded successfully!")
-                } else {
-                    showNoSubjectDialog = true
+                when {
+                    skipAutoCutout && maskPath != null -> {
+                        snackbarHostState.showSnackbar("Original photo updated — custom PNG kept on top!")
+                    }
+                    skipAutoCutout -> {
+                        snackbarHostState.showSnackbar("Original photo loaded — add a Subject PNG for depth cutout")
+                    }
+                    maskPath != null -> {
+                        snackbarHostState.showSnackbar("Subject isolated and loaded successfully!")
+                    }
+                    else -> {
+                        showNoSubjectDialog = true
+                    }
                 }
             } catch (e: Exception) {
                 isLoading = false
@@ -279,8 +336,89 @@ fun StudioScreen(
         }
     }
 
-    val hasImage = wallpaperData.originalImagePath != null && File(wallpaperData.originalImagePath).exists()
+    val subjectPngLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isLoading = true
+            loadingText = "Importing Subject PNG..."
+            try {
+                val curData = currentWallpaperData
+                val curCfg = currentWallpaperConfig
+                val metrics = context.resources.displayMetrics
+                val pngPath = FileManager.saveCustomSubjectPngFromUri(
+                    context = context,
+                    uri = uri,
+                    targetScreenW = metrics.widthPixels,
+                    targetScreenH = metrics.heightPixels
+                )
+                if (existingProject == null && curData.foregroundImagePath != null && curData.foregroundImagePath != pngPath) {
+                    FileManager.deleteImage(curData.foregroundImagePath)
+                }
+                onDataChanged(curData.copy(foregroundImagePath = pngPath))
+                if (!curCfg.customCutoutEnabled || !curCfg.depthEnabled) {
+                    onConfigChanged(curCfg.copy(customCutoutEnabled = true, depthEnabled = true))
+                }
+                isLoading = false
+                snackbarHostState.showSnackbar("Subject PNG applied — clock placed behind cutout!")
+            } catch (e: Exception) {
+                isLoading = false
+                snackbarHostState.showSnackbar("Could not import PNG: ${e.message}")
+            }
+        }
+    }
+
+    fun runAutoCutoutNow() {
+        val bgPath = wallpaperData.originalImagePath ?: return
+        if (!File(bgPath).exists() || isLoading) return
+        scope.launch {
+            isLoading = true
+            loadingText = "Detecting subject..."
+            try {
+                val curData = currentWallpaperData
+                val maskPath = SegmentationService.segmentSubject(context, bgPath)
+                if (existingProject == null && curData.foregroundImagePath != null && curData.foregroundImagePath != maskPath) {
+                    FileManager.deleteImage(curData.foregroundImagePath)
+                }
+                onDataChanged(curData.copy(foregroundImagePath = maskPath))
+                isLoading = false
+                if (maskPath != null) {
+                    if (!currentWallpaperConfig.depthEnabled) {
+                        onConfigChanged(currentWallpaperConfig.copy(depthEnabled = true))
+                    }
+                    snackbarHostState.showSnackbar("Auto cutout complete!")
+                } else {
+                    showNoSubjectDialog = true
+                }
+            } catch (e: Exception) {
+                isLoading = false
+                snackbarHostState.showSnackbar("Auto cutout failed: ${e.message}")
+            }
+        }
+    }
+
+    fun clearSubjectCutout() {
+        val curData = currentWallpaperData
+        if (curData.foregroundImagePath == null || isLoading) return
+        scope.launch {
+            if (existingProject == null) {
+                FileManager.deleteImage(curData.foregroundImagePath)
+            }
+            onDataChanged(curData.copy(foregroundImagePath = null))
+            snackbarHostState.showSnackbar("Subject PNG removed")
+        }
+    }
+
+    val hasImage = remember(wallpaperData.originalImagePath) {
+        wallpaperData.originalImagePath != null && File(wallpaperData.originalImagePath).exists()
+    }
+    val hasSubjectCutout = remember(wallpaperData.foregroundImagePath) {
+        wallpaperData.foregroundImagePath != null && File(wallpaperData.foregroundImagePath).exists()
+    }
     var wakeReplayToken by remember { mutableIntStateOf(0) }
+    var customTextReplayToken by remember { mutableIntStateOf(0) }
     var editingHomeFraming by rememberSaveable { mutableStateOf(false) }
     var previewTonePreset by remember { mutableStateOf("auto") }
 
@@ -423,12 +561,12 @@ fun StudioScreen(
                     .background(AppColors.PrimaryBg)
             ) {
                 val origPath = wallpaperData.originalImagePath
-                if (origPath != null && File(origPath).exists()) {
+                if (hasImage && origPath != null) {
                     val ambientRequest = remember(origPath) {
                         ImageRequest.Builder(context)
                             .data(File(origPath))
-                            .size(256)
-                            .crossfade(true)
+                            .size(128)
+                            .crossfade(false)
                             .build()
                     }
                     Image(
@@ -437,7 +575,7 @@ fun StudioScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .blur(64.dp)
+                            .blur(28.dp)
                             .alpha(0.30f)
                     )
                     // Subtle top-to-bottom vignette so preview & controls keep high contrast
@@ -567,9 +705,7 @@ fun StudioScreen(
                         .align(Alignment.CenterHorizontally)
                         .clickable(enabled = !isLoading) {
                             if (!hasImage) {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                launchGalleryImagePicker(photoPickerLauncher)
                             } else {
                                 onOpenPreview()
                             }
@@ -587,6 +723,7 @@ fun StudioScreen(
                         showFrame = true,
                         showGrid = appSettings.showGrid,
                         wakeReplayToken = wakeReplayToken,
+                        customTextReplayToken = customTextReplayToken,
                         previewHomeFraming = editingHomeFraming && wallpaperConfig.separateHomeFraming,
                         previewTonePreset = previewTonePreset,
                         modifier = if (hasImage && !isLoading) {
@@ -650,9 +787,7 @@ fun StudioScreen(
                         ) {
                             IconButton(
                                 onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
+                                    launchGalleryImagePicker(photoPickerLauncher)
                                 },
                                 modifier = Modifier.size(32.dp)
                             ) {
@@ -752,16 +887,10 @@ fun StudioScreen(
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Top Nested Rounded Box: Crystal-Clear Draggable Glass Tab Bar
+                    // Top Nested Rounded Box: Silky Native Swipeable Liquid Glass Tab Bar
                     val activeBounds = tabBounds[selectedTabIndex] ?: (0f to 0f)
-                    val pillTargetX = if (isDraggingPill) {
-                        (dragPillCenterX - activeBounds.second / 2f)
-                            .coerceIn(0f, (tabBounds.values.maxOfOrNull { it.first + it.second } ?: 0f) - activeBounds.second)
-                    } else {
-                        activeBounds.first
-                    }
                     val animatedPillX by animateFloatAsState(
-                        targetValue = pillTargetX,
+                        targetValue = activeBounds.first,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
                             stiffness = Spring.StiffnessMedium
@@ -811,58 +940,13 @@ fun StudioScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(tabScrollState)
-                                .pointerInput(tabs.size) {
-                                    val edgeThresholdPx = with(density) { 28.dp.toPx() }
-                                    val edgeScrollStepPx = with(density) { 10.dp.toPx() }
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { startOffset ->
-                                            isDraggingPill = true
-                                            dragPillCenterX = startOffset.x
-                                        },
-                                        onHorizontalDrag = { change, _ ->
-                                            change.consume()
-                                            dragPillCenterX = change.position.x
-                                            val nearest = tabBounds.entries.minByOrNull { (_, bounds) ->
-                                                val center = bounds.first + bounds.second / 2f
-                                                abs(center - dragPillCenterX)
-                                            }?.key
-                                            if (nearest != null && nearest != selectedTabIndex) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                selectedTabIndex = nearest
-                                            }
-                                            // Only scroll the tab bar when the dragged pill reaches the visible edges
-                                            if (tabViewportWidthPx > 0f) {
-                                                val visibleStart = tabScrollState.value.toFloat()
-                                                val visibleEnd = visibleStart + tabViewportWidthPx
-                                                if (dragPillCenterX > visibleEnd - edgeThresholdPx && tabScrollState.value < tabScrollState.maxValue) {
-                                                    scope.launch {
-                                                        tabScrollState.scrollTo(
-                                                            (tabScrollState.value + edgeScrollStepPx.roundToInt())
-                                                                .coerceAtMost(tabScrollState.maxValue)
-                                                        )
-                                                    }
-                                                } else if (dragPillCenterX < visibleStart + edgeThresholdPx && tabScrollState.value > 0) {
-                                                    scope.launch {
-                                                        tabScrollState.scrollTo(
-                                                            (tabScrollState.value - edgeScrollStepPx.roundToInt())
-                                                                .coerceAtLeast(0)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = { isDraggingPill = false },
-                                        onDragCancel = { isDraggingPill = false }
-                                    )
-                                }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
                             // Sliding Liquid Glass Active Pill
                             if (animatedPillWidth > 0f) {
-                                val displayX = if (isDraggingPill) pillTargetX else animatedPillX
                                 Box(
                                     modifier = Modifier
-                                        .offset { IntOffset(displayX.roundToInt(), 0) }
+                                        .offset { IntOffset(animatedPillX.roundToInt(), 0) }
                                         .width(with(density) { animatedPillWidth.toDp() })
                                         .height(34.dp)
                                         .background(
@@ -967,11 +1051,21 @@ fun StudioScreen(
                             0 -> BasicsTabContent(
                                 config = wallpaperConfig,
                                 isEnabled = hasImage,
+                                isLoading = isLoading,
+                                hasSubjectCutout = hasSubjectCutout,
                                 editingHomeFraming = editingHomeFraming,
                                 onEditingHomeFramingChange = { editingHomeFraming = it },
+                                onPickOriginalPhoto = {
+                                    launchGalleryImagePicker(photoPickerLauncher)
+                                },
+                                onPickSubjectPng = {
+                                    launchGalleryImagePicker(subjectPngLauncher)
+                                },
+                                onClearSubjectPng = { clearSubjectCutout() },
+                                onRunAutoCutout = { runAutoCutoutNow() },
                                 onConfigChanged = onConfigChanged
                             )
-                            1 -> TypographyTabContent(wallpaperConfig, hasImage, onConfigChanged)
+                            1 -> TypographyTabContent(wallpaperConfig, hasImage, wallpaperData.originalImagePath, onConfigChanged)
                             2 -> EffectsTabContent(
                                 config = wallpaperConfig,
                                 isEnabled = hasImage,
@@ -981,7 +1075,12 @@ fun StudioScreen(
                                 onPreviewTonePresetChanged = { previewTonePreset = it }
                             )
                             3 -> TransformTabContent(wallpaperConfig, hasImage, onConfigChanged)
-                            4 -> DateTabContent(wallpaperConfig, hasImage, onConfigChanged)
+                            4 -> DateTabContent(
+                                config = wallpaperConfig,
+                                isEnabled = hasImage,
+                                onConfigChanged = onConfigChanged,
+                                onReplayCustomText = { customTextReplayToken++ }
+                            )
                             5 -> DateSettingsTabContent(wallpaperConfig, hasImage, onConfigChanged)
                             6 -> StickersTabContent(
                                 config = wallpaperConfig,
@@ -1151,7 +1250,7 @@ fun StudioScreen(
             },
             text = {
                 Text(
-                    "To prevent your device from pausing the live wallpaper clock in the background, allow Rift to run without battery restrictions.",
+                    "To prevent your device from pausing the live wallpaper clock in the background, allow Shift to run without battery restrictions.",
                     color = AppColors.TextSecondary
                 )
             },
@@ -1185,20 +1284,61 @@ fun StudioScreen(
                 scope.launch {
                     isLoading = true
                     loadingText = "Applying wallpaper..."
+                    val activeId = savedProjectId
+                    if (activeId != null) {
+                        val prev = repo.getAllProjects().find { it.id == activeId } ?: savedProjectRecord
+                        if (prev != null) {
+                            val encodedConfig = WallpaperProject.encodeConfig(wallpaperConfig)
+                            val needsUpdate =
+                                wallpaperData.originalImagePath != prev.originalImagePath ||
+                                    wallpaperData.foregroundImagePath != prev.foregroundImagePath ||
+                                    encodedConfig != prev.configJson ||
+                                    prev.thumbnailPath.isNullOrBlank() ||
+                                    !File(prev.thumbnailPath).exists()
+                            if (needsUpdate) {
+                                val thumbPath = withContext(Dispatchers.Default) {
+                                    val bmp = renderProjectThumbnail(context, wallpaperData, wallpaperConfig)
+                                    bmp?.let {
+                                        val path = FileManager.saveThumbnail(context, it)
+                                        it.recycle()
+                                        path
+                                    }
+                                }
+                                val updatedProject = prev.copy(
+                                    modifiedAtMillis = System.currentTimeMillis(),
+                                    thumbnailPath = thumbPath ?: prev.thumbnailPath,
+                                    isActive = true,
+                                    originalImagePath = wallpaperData.originalImagePath,
+                                    foregroundImagePath = wallpaperData.foregroundImagePath,
+                                    configJson = encodedConfig
+                                )
+                                repo.saveProject(updatedProject)
+                                savedProjectRecord = updatedProject
+                                initialData = wallpaperData
+                                initialConfig = wallpaperConfig
+                            }
+                        }
+                    }
                     val result = WallpaperApplier.apply(
                         context = context,
                         data = wallpaperData,
                         config = wallpaperConfig,
                         target = target
                     )
-                    isLoading = false
                     result.onSuccess { msg ->
+                        if (activeId != null) {
+                            repo.setActive(activeId)
+                            savedProjectRecord = savedProjectRecord?.copy(isActive = true)
+                            onProjectSaved()
+                        }
+                        isLoading = false
                         if (msg != null) {
                             snackbarHostState.showSnackbar(msg)
                         } else if (target != WallpaperApplyTarget.LIVE_HOME_ONLY) {
                             awaitingDualLockTip = true
                         }
                     }.onFailure { err ->
+                        isLoading = false
                         snackbarHostState.showSnackbar("Failed to apply: ${err.message}")
                     }
                 }
@@ -1219,8 +1359,14 @@ fun StudioScreen(
 private fun BasicsTabContent(
     config: WallpaperConfig,
     isEnabled: Boolean,
+    isLoading: Boolean,
+    hasSubjectCutout: Boolean,
     editingHomeFraming: Boolean,
     onEditingHomeFramingChange: (Boolean) -> Unit,
+    onPickOriginalPhoto: () -> Unit,
+    onPickSubjectPng: () -> Unit,
+    onClearSubjectPng: () -> Unit,
+    onRunAutoCutout: () -> Unit,
     onConfigChanged: (WallpaperConfig) -> Unit
 ) {
     Column(
@@ -1470,9 +1616,12 @@ private fun BasicsTabContent(
 private fun TypographyTabContent(
     config: WallpaperConfig,
     isEnabled: Boolean,
+    lockImagePath: String?,
     onConfigChanged: (WallpaperConfig) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    var colorPickerTarget by remember { mutableStateOf<String?>(null) }
+    val hasLockImage = remember(lockImagePath) { lockImagePath != null && File(lockImagePath).exists() }
 
     Column(
         modifier = Modifier
@@ -1580,6 +1729,12 @@ private fun TypographyTabContent(
                         onConfigChanged(config.copy(fontColor = it, clockGradientEnabled = false))
                     }
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                PickFromImageButton(
+                    label = "Pick Color from Image",
+                    isEnabled = isEnabled && hasLockImage,
+                    onClick = { colorPickerTarget = "font" }
+                )
             }
             1 -> {
                 StudioColorPickerRow(
@@ -1589,6 +1744,12 @@ private fun TypographyTabContent(
                     isEnabled = isEnabled,
                     onColorSelected = { onConfigChanged(config.copy(hourColor = it)) }
                 )
+                Spacer(modifier = Modifier.height(6.dp))
+                PickFromImageButton(
+                    label = "Pick Hour Color from Image",
+                    isEnabled = isEnabled && hasLockImage,
+                    onClick = { colorPickerTarget = "hour" }
+                )
                 Spacer(modifier = Modifier.height(10.dp))
                 StudioColorPickerRow(
                     title = stringResource(R.string.studio_minute_color),
@@ -1596,6 +1757,12 @@ private fun TypographyTabContent(
                     defaultColor = -1,
                     isEnabled = isEnabled,
                     onColorSelected = { onConfigChanged(config.copy(minuteColor = it)) }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                PickFromImageButton(
+                    label = "Pick Minute Color from Image",
+                    isEnabled = isEnabled && hasLockImage,
+                    onClick = { colorPickerTarget = "minute" }
                 )
             }
             else -> {
@@ -1641,6 +1808,24 @@ private fun TypographyTabContent(
                         )
                     }
                 )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PickFromImageButton(
+                        label = "Pick Start",
+                        isEnabled = isEnabled && hasLockImage,
+                        onClick = { colorPickerTarget = "grad_start" },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PickFromImageButton(
+                        label = "Pick End",
+                        isEnabled = isEnabled && hasLockImage,
+                        onClick = { colorPickerTarget = "grad_end" },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
@@ -1760,6 +1945,31 @@ private fun TypographyTabContent(
         }
 
         if (!isEnabled) UnlockControlsHint()
+    }
+
+    val activeTarget = colorPickerTarget
+    if (activeTarget != null && hasLockImage) {
+        val initial = when (activeTarget) {
+            "hour" -> config.hourColor
+            "minute" -> config.minuteColor
+            "grad_end" -> config.secondaryColor ?: 0xFFFF00C8.toInt()
+            else -> config.fontColor
+        }
+        ImageColorPickerDialog(
+            imagePath = lockImagePath,
+            initialColor = initial,
+            onDismiss = { colorPickerTarget = null },
+            onColorPicked = { picked ->
+                colorPickerTarget = null
+                when (activeTarget) {
+                    "font" -> onConfigChanged(config.copy(fontColor = picked, clockGradientEnabled = false))
+                    "hour" -> onConfigChanged(config.copy(hourColor = picked))
+                    "minute" -> onConfigChanged(config.copy(minuteColor = picked))
+                    "grad_start" -> onConfigChanged(config.copy(fontColor = picked, clockGradientEnabled = true))
+                    "grad_end" -> onConfigChanged(config.copy(secondaryColor = picked, clockGradientEnabled = true))
+                }
+            }
+        )
     }
 }
 
@@ -2065,7 +2275,9 @@ private fun EffectsTabContent(
             isEnabled = isEnabled,
             onCheckedChange = { onConfigChanged(config.copy(unlockTransitionEnabled = it)) }
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+        Spacer(modifier = Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2123,8 +2335,15 @@ private fun EffectsTabContent(
                 listOf(
                     "off" to "Off",
                     "stretch" to "Stretch",
+                    "stretch_down" to "Stretch Down",
+                    "curtain" to "Curtain Reveal",
                     "pop" to "Pop-In",
+                    "elastic" to "Elastic Bounce",
                     "rise" to "Rise",
+                    "drop" to "Drop Settle",
+                    "zoom_focus" to "Zoom Focus",
+                    "expand_x" to "Expand Wide",
+                    "swing" to "3D Flip-In",
                     "tilt" to "Tilt",
                     "breathe" to "Breathe"
                 )
@@ -2150,27 +2369,44 @@ private fun EffectsTabContent(
                 }
             }
         }
+        if (config.wakeClockStyle != "off") {
+            WakeDurationRow(
+                label = "Clock Wake-Up Duration",
+                selectedMs = config.wakeClockDurationMs,
+                isEnabled = isEnabled,
+                onSelect = {
+                    onConfigChanged(config.copy(wakeClockDurationMs = it))
+                    onReplayWake()
+                }
+            )
+        }
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "Wallpaper Wake-Up",
+            text = "Background Wake-Up",
             color = AppColors.TextSecondary,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(6.dp))
+        val layerMotionOptions = remember {
+            listOf(
+                "off" to "Off",
+                "zoom_out" to "Zoom Out",
+                "zoom_in" to "Zoom In",
+                "drift" to "Drift Left",
+                "drift_right" to "Drift Right",
+                "rise" to "Rise Up",
+                "drop" to "Slide Down",
+                "tilt_cw" to "Tilt CW",
+                "tilt_ccw" to "Tilt CCW",
+                "fade_in" to "Fade Reveal"
+            )
+        }
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(
-                listOf(
-                    "off" to "Off",
-                    "zoom_out" to "Zoom Out",
-                    "zoom_in" to "Zoom In",
-                    "drift" to "Drift",
-                    "rise" to "Rise"
-                )
-            ) { (mode, label) ->
+            items(layerMotionOptions) { (mode, label) ->
                 val selected = config.wakeWallpaperMotion == mode
                 Box(
                     modifier = Modifier
@@ -2180,7 +2416,7 @@ private fun EffectsTabContent(
                             onConfigChanged(config.copy(wakeWallpaperMotion = mode))
                             if (mode != "off") onReplayWake()
                         }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 15.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -2192,7 +2428,68 @@ private fun EffectsTabContent(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        if (config.wakeWallpaperMotion != "off") {
+            WakeDurationRow(
+                label = "Background Wake-Up Duration",
+                selectedMs = config.wakeWallpaperDurationMs,
+                isEnabled = isEnabled,
+                onSelect = {
+                    onConfigChanged(config.copy(wakeWallpaperDurationMs = it))
+                    onReplayWake()
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Subject (PNG) Wake-Up",
+            color = AppColors.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        val subjectMotionOptions = remember(layerMotionOptions) {
+            listOf("sync" to "Same as BG") + layerMotionOptions
+        }
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(subjectMotionOptions) { (mode, label) ->
+                val selected = config.wakeSubjectMotion == mode
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .liquidGlass(shape = RoundedCornerShape(14.dp), isSelected = selected)
+                        .clickable(enabled = isEnabled) {
+                            onConfigChanged(config.copy(wakeSubjectMotion = mode))
+                            if (mode != "off") onReplayWake()
+                        }
+                        .padding(horizontal = 15.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) AppColors.AccentGold else AppColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+        if (config.wakeSubjectMotion != "off" && config.wakeSubjectMotion != "sync") {
+            WakeDurationRow(
+                label = "Subject Wake-Up Duration",
+                selectedMs = config.wakeSubjectDurationMs,
+                isEnabled = isEnabled,
+                onSelect = {
+                    onConfigChanged(config.copy(wakeSubjectDurationMs = it))
+                    onReplayWake()
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+        Spacer(modifier = Modifier.height(12.dp))
         StudioToggleRow(
             label = stringResource(R.string.studio_parallax),
             subtitle = stringResource(R.string.studio_parallax_sub),
@@ -2402,5 +2699,42 @@ private fun TransformTabContent(
             onReset = { onConfigChanged(config.copy(leftSkew = 0f)) }
         )
         if (!isEnabled) UnlockControlsHint()
+    }
+}
+
+@Composable
+private fun WakeDurationRow(
+    label: String,
+    selectedMs: Int,
+    isEnabled: Boolean,
+    onSelect: (Int) -> Unit
+) {
+    Spacer(modifier = Modifier.height(8.dp))
+    Text(text = label, color = AppColors.TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    Spacer(modifier = Modifier.height(6.dp))
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(
+            listOf(500 to "0.5s", 1000 to "1s", 1500 to "1.5s", 2000 to "2s", 3000 to "3s", 4000 to "4s", 5000 to "5s")
+        ) { (ms, text) ->
+            val selected = selectedMs == ms
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .liquidGlass(shape = RoundedCornerShape(14.dp), isSelected = selected)
+                    .clickable(enabled = isEnabled) { onSelect(ms) }
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = text,
+                    color = if (selected) AppColors.AccentGold else AppColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
     }
 }

@@ -227,7 +227,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val repo = remember { ProjectRepository(context) }
     val snackbarHostState = remember { SnackbarHostState() }
-    val appSettings = remember { AppSettings.load(context) }
+    var appSettings by remember { mutableStateOf(AppSettings.load(context)) }
     val backdrop = rememberLayerBackdrop()
     var awaitingDualLockTip by remember { mutableStateOf(false) }
 
@@ -274,16 +274,6 @@ fun HomeScreen(
     var useOpticalLens by remember { mutableStateOf(AppSettings.load(context).liquidGlassLens) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                useOpticalLens = AppSettings.load(context).liquidGlassLens
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
     suspend fun loadProjects() {
         val list = repo.getAllProjects()
         val sorted = if (sortMode == "name") {
@@ -297,6 +287,19 @@ fun HomeScreen(
             sorted
         }
         isLoading = false
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val latest = AppSettings.load(context)
+                appSettings = latest
+                useOpticalLens = latest.liquidGlassLens
+                scope.launch { loadProjects() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     var offlineToastShown by remember { mutableStateOf(false) }

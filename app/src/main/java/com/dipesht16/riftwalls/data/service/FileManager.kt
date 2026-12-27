@@ -1,8 +1,11 @@
 package com.dipesht16.riftwalls.data.service
 
 import android.content.Context
+import com.dipesht16.riftwalls.data.model.AppSettings
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -68,7 +71,7 @@ object FileManager {
         val srcH = boundsOpts.outHeight
         val isNormalOrientation = orientation == ExifInterface.ORIENTATION_NORMAL ||
             orientation == ExifInterface.ORIENTATION_UNDEFINED
-        if (isNormalOrientation && srcW in 1..4500 && srcH in 1..8000) {
+        if (isNormalOrientation && srcW in 1..5000 && srcH in 1..9000) {
             val copied = context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output)
@@ -97,11 +100,21 @@ object FileManager {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
 
+        var decodedWithImageDecoder = false
         val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            decodedWithImageDecoder = true
+            decodeUriWithImageDecoder(context, uri, reqW, reqH)
+        } else {
+            null
         } ?: throw IllegalStateException("Failed to decode selected image")
 
-        val rotatedBitmap = applyExifOrientation(rawBitmap, orientation)
+        val rotatedBitmap = if (decodedWithImageDecoder) {
+            rawBitmap
+        } else {
+            applyExifOrientation(rawBitmap, orientation)
+        }
         if (rotatedBitmap != rawBitmap) {
             rawBitmap.recycle()
         }
@@ -112,6 +125,33 @@ object FileManager {
         rotatedBitmap.recycle()
 
         destFile.absolutePath
+    }
+
+    private fun decodeUriWithImageDecoder(
+        context: Context,
+        uri: Uri,
+        maxW: Int,
+        maxH: Int
+    ): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return try {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = true
+                val w = info.size.width
+                val h = info.size.height
+                if (w > maxW || h > maxH) {
+                    val scale = minOf(maxW.toFloat() / w.coerceAtLeast(1), maxH.toFloat() / h.coerceAtLeast(1))
+                    decoder.setTargetSize(
+                        (w * scale).toInt().coerceAtLeast(1),
+                        (h * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
@@ -127,23 +167,55 @@ object FileManager {
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
+    /**
+     * Resolves target canvas width from Settings -> Performance quality preset:
+     * - high: up to 2160px wide (4K)
+     * - balanced (default): up to 1080px wide (auto-compresses 4K photos for smooth 120Hz & battery)
+     * - battery_saver: up to 720px wide
+     */
+    fun getPresetMaxWidth(context: Context, screenW: Int): Int {
+        val safeScreenW = screenW.coerceAtLeast(720)
+        return when (AppSettings.load(context).qualityPreset) {
+            "high" -> maxOf(safeScreenW, 2160)
+            "battery_saver" -> 720
+            else -> minOf(safeScreenW, 1080)
+        }
+    }
+
     suspend fun createCenterCroppedCanvas(
         context: Context,
         sourcePath: String,
         targetScreenW: Int,
         targetScreenH: Int
     ): String = withContext(Dispatchers.IO) {
-        val src = BitmapFactory.decodeFile(sourcePath) ?: return@withContext sourcePath
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(sourcePath, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return@withContext sourcePath
+
         val screenW = targetScreenW.coerceAtLeast(1)
         val screenH = targetScreenH.coerceAtLeast(1)
+        val maxPresetW = getPresetMaxWidth(context, screenW)
         val targetAspect = screenW.toFloat() / screenH.toFloat()
-        val srcAspect = src.width.toFloat() / src.height.toFloat()
+        val rawAspect = rawW.toFloat() / rawH.toFloat()
 
-        // If already matching aspect ratio closely, reuse sourcePath
-        if (kotlin.math.abs(srcAspect - targetAspect) < 0.01f) {
-            src.recycle()
+        // Only reuse sourcePath directly if BOTH aspect ratio matches AND width is already within quality preset
+        if (kotlin.math.abs(rawAspect - targetAspect) < 0.01f && rawW <= maxPresetW) {
             return@withContext sourcePath
         }
+
+        // Subsample huge 4K/8K originals safely before scaling to prevent OOM spikes
+        var inSampleSize = 1
+        while ((rawW / 2) / inSampleSize >= maxPresetW * 2) {
+            inSampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val src = BitmapFactory.decodeFile(sourcePath, decodeOpts) ?: return@withContext sourcePath
+        val srcAspect = src.width.toFloat() / src.height.toFloat()
 
         val srcRect = if (srcAspect > targetAspect) {
             val cropW = (src.height * targetAspect).toInt().coerceIn(1, src.width)
@@ -155,7 +227,7 @@ object FileManager {
             android.graphics.Rect(0, top, src.width, top + cropH)
         }
 
-        val outW = screenW.coerceAtMost(1440)
+        val outW = minOf(srcRect.width(), maxPresetW).coerceAtLeast(1)
         val outH = (outW * (screenH.toFloat() / screenW.toFloat())).toInt().coerceAtLeast(1)
         val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(outBitmap)
@@ -163,7 +235,7 @@ object FileManager {
             src,
             srcRect,
             android.graphics.Rect(0, 0, outW, outH),
-            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
         )
         src.recycle()
 
@@ -182,6 +254,103 @@ object FileManager {
             }
             destFile.absolutePath
         }
+
+    /**
+     * Imports a user-supplied transparent PNG/WebP subject cutout, preserving full alpha
+     * and applying the exact same center-crop framing as [createCenterCroppedCanvas] so it
+     * aligns pixel-for-pixel over the original background image.
+     */
+    suspend fun saveCustomSubjectPngFromUri(
+        context: Context,
+        uri: Uri,
+        targetScreenW: Int,
+        targetScreenH: Int
+    ): String = withContext(Dispatchers.IO) {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
+            try {
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } catch (_: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
+        } ?: ExifInterface.ORIENTATION_NORMAL
+
+        val srcW = boundsOpts.outWidth
+        val srcH = boundsOpts.outHeight
+        val reqW = (targetScreenW * 2).coerceAtLeast(1440)
+        val reqH = (targetScreenH * 2).coerceAtLeast(2560)
+        var inSampleSize = 1
+        if (srcW > reqW || srcH > reqH) {
+            val halfW = srcW / 2
+            val halfH = srcH / 2
+            while (halfW / inSampleSize >= reqW && halfH / inSampleSize >= reqH) {
+                inSampleSize *= 2
+            }
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        var decodedWithImageDecoder = false
+        val rawBitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            decodedWithImageDecoder = true
+            decodeUriWithImageDecoder(context, uri, reqW, reqH)
+        } else {
+            null
+        } ?: throw IllegalStateException("Failed to decode subject PNG")
+
+        val oriented = if (decodedWithImageDecoder) {
+            rawBitmap
+        } else {
+            applyExifOrientation(rawBitmap, orientation)
+        }
+        if (oriented != rawBitmap) rawBitmap.recycle()
+
+        val screenW = targetScreenW.coerceAtLeast(1)
+        val screenH = targetScreenH.coerceAtLeast(1)
+        val maxPresetW = getPresetMaxWidth(context, screenW)
+        val targetAspect = screenW.toFloat() / screenH.toFloat()
+        val srcAspect = oriented.width.toFloat() / oriented.height.toFloat()
+
+        val finalBitmap = if (kotlin.math.abs(srcAspect - targetAspect) < 0.01f && oriented.width <= maxPresetW) {
+            oriented
+        } else {
+            val srcRect = if (srcAspect > targetAspect) {
+                val cropW = (oriented.height * targetAspect).toInt().coerceIn(1, oriented.width)
+                val left = (oriented.width - cropW) / 2
+                android.graphics.Rect(left, 0, left + cropW, oriented.height)
+            } else {
+                val cropH = (oriented.width / targetAspect).toInt().coerceIn(1, oriented.height)
+                val top = (oriented.height - cropH) / 2
+                android.graphics.Rect(0, top, oriented.width, top + cropH)
+            }
+            val outW = minOf(srcRect.width(), maxPresetW).coerceAtLeast(1)
+            val outH = (outW * (screenH.toFloat() / screenW.toFloat())).toInt().coerceAtLeast(1)
+            val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(outBitmap)
+            canvas.drawBitmap(
+                oriented,
+                srcRect,
+                android.graphics.Rect(0, 0, outW, outH),
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            )
+            oriented.recycle()
+            outBitmap
+        }
+
+        val savedPath = saveForegroundBitmap(context, finalBitmap, "custom")
+        finalBitmap.recycle()
+        savedPath
+    }
 
     suspend fun saveForegroundBitmap(context: Context, bitmap: Bitmap, suffix: String = ""): String =
         withContext(Dispatchers.IO) {

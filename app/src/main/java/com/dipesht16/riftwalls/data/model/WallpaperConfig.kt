@@ -111,6 +111,32 @@ data class WallpaperConfig(
     // Screen Wake-Up Animations (Phase 2)
     val wakeClockStyle: String = "stretch", // "off" | "stretch" | "pop" | "rise" | "tilt" | "breathe"
     val wakeWallpaperMotion: String = "zoom_out", // "off" | "zoom_out" | "zoom_in" | "drift" | "rise"
+    val homeMorphEnabled: Boolean = false,
+    val homeClockMorphStyle: String = "default", // "default" | "spring_snap" | "arc_glide" | "zoom_focus" | "curtain" | "elastic_stretch" | "kinetic_tilt" | "crossfade"
+    val homeWallpaperMorphStyle: String = "default", // "default" | "parallax_push" | "zoom_dive" | "zoom_pull" | "curtain_lift" | "blur_dissolve" | "crossfade"
+    val morphDurationMs: Int = 700,
+    val homeClockX: Float = 0.5f,
+    val homeClockY: Float = 0.48f,
+    val homeClockSize: Float = 0.13f,
+    val homeClockStretch: Float = 1.0f,
+    val homeFontFamily: String = "Roboto",
+    val homeClockFormat: String = "HH:MM",
+    val homeClockColor: Int = -1,
+    val homeClockOpacity: Float = 1.0f,
+    val homeClockOutline: Boolean = false,
+    val homeClockShadow: Boolean = false,
+    val customCutoutEnabled: Boolean = false,
+    val wakeSubjectMotion: String = "sync", // "sync" | "off" | "zoom_out" | "zoom_in" | "drift" | "drift_right" | "rise" | "drop" | "tilt_cw" | "tilt_ccw" | "fade_in"
+    val wakeSubjectDurationMs: Int = 1000,
+    val chargingStyle: String = "off", // "off" | "water_wave" | "shockwave" | "prism_ripple" | "aurora" | "shimmer" | "edge_glow" | "radial_bloom" | "plasma_beams" | "spark_surge"
+    val chargingLayer: String = "both", // "both" | "bg_only" | "subject_only"
+    val chargingSpeedModeEnabled: Boolean = false,
+    val chargingStyleNormal: String = "shimmer",
+    val chargingStyleFast: String = "aurora",
+    val chargingStyleSuperFast: String = "prism_ripple",
+    val chargingDurationMs: Int = 2000,
+    val wakeClockDurationMs: Int = 1000,
+    val wakeWallpaperDurationMs: Int = 1000,
 
     // Separate Lock vs Home Framing Sync (Phase 2)
     val separateHomeFraming: Boolean = false,
@@ -129,6 +155,10 @@ data class WallpaperConfig(
     val customTextSize: Float = 0.036f,
     val customTextColor: Int = -1,
     val customTextAllCaps: Boolean = false,
+    val customTextFont: String = "Roboto",
+    val customTextAnimStyle: String = "off", // "off" | "fade" | "rise" | "drop" | "slide_left" | "slide_right" | "pop" | "elastic" | "zoom_focus" | "expand_x" | "curtain" | "typewriter" | "tilt"
+    val customTextAnimDurationMs: Int = 1000,
+    val customTextAnimDelayMs: Int = 0,
 
     // Custom Stickers (user-imported PNG/WebP or cutout stickers cached on device)
     val stickers: List<StickerItem> = emptyList()
@@ -168,6 +198,32 @@ data class WallpaperConfig(
             putFloat("parallaxStrength", parallaxStrength)
             putString("wakeClockStyle", wakeClockStyle)
             putString("wakeWallpaperMotion", wakeWallpaperMotion)
+            putBoolean("homeMorphEnabled", homeMorphEnabled)
+            putString("homeClockMorphStyle", homeClockMorphStyle)
+            putString("homeWallpaperMorphStyle", homeWallpaperMorphStyle)
+            putInt("morphDurationMs", morphDurationMs)
+            putFloat("homeClockX", homeClockX)
+            putFloat("homeClockY", homeClockY)
+            putFloat("homeClockSize", homeClockSize)
+            putFloat("homeClockStretch", homeClockStretch)
+            putString("homeFontFamily", homeFontFamily)
+            putString("homeClockFormat", homeClockFormat)
+            putInt("homeClockColor", homeClockColor)
+            putFloat("homeClockOpacity", homeClockOpacity)
+            putBoolean("homeClockOutline", homeClockOutline)
+            putBoolean("homeClockShadow", homeClockShadow)
+            putBoolean("customCutoutEnabled", customCutoutEnabled)
+            putString("wakeSubjectMotion", wakeSubjectMotion)
+            putInt("wakeSubjectDurationMs", wakeSubjectDurationMs)
+            putString("chargingStyle", chargingStyle)
+            putString("chargingLayer", chargingLayer)
+            putBoolean("chargingSpeedModeEnabled", chargingSpeedModeEnabled)
+            putString("chargingStyleNormal", chargingStyleNormal)
+            putString("chargingStyleFast", chargingStyleFast)
+            putString("chargingStyleSuperFast", chargingStyleSuperFast)
+            putInt("chargingDurationMs", chargingDurationMs)
+            putInt("wakeClockDurationMs", wakeClockDurationMs)
+            putInt("wakeWallpaperDurationMs", wakeWallpaperDurationMs)
             putFloat("photoScale", photoScale)
             putFloat("photoOffsetX", photoOffsetX)
             putFloat("photoOffsetY", photoOffsetY)
@@ -206,11 +262,10 @@ data class WallpaperConfig(
 
             putString("backgroundPath", backgroundImagePath)
             putString("foregroundPath", foregroundImagePath)
-            if (homeBackgroundPath != null) {
+            if (!homeBackgroundPath.isNullOrBlank()) {
                 putString("homeBackgroundPath", homeBackgroundPath)
-            } else {
-                remove("homeBackgroundPath")
             }
+            // Do not remove homeBackgroundPath when null — Separate Home Wallpaper is managed globally via setHomeBackgroundPath()
 
             putBoolean("showDate", showDate)
             putFloat("dateFontSize", dateFontSize)
@@ -241,6 +296,10 @@ data class WallpaperConfig(
             putFloat("customTextSize", customTextSize)
             putInt("customTextColor", customTextColor)
             putBoolean("customTextAllCaps", customTextAllCaps)
+            putString("customTextFont", customTextFont)
+            putString("customTextAnimStyle", customTextAnimStyle)
+            putInt("customTextAnimDurationMs", customTextAnimDurationMs)
+            putInt("customTextAnimDelayMs", customTextAnimDelayMs)
             putString("stickersJson", stickerJson.encodeToString(stickers))
 
             commit()
@@ -342,6 +401,32 @@ data class WallpaperConfig(
                 parallaxStrength = prefs.getFloat("parallaxStrength", 0.5f),
                 wakeClockStyle = prefs.getString("wakeClockStyle", "stretch") ?: "stretch",
                 wakeWallpaperMotion = prefs.getString("wakeWallpaperMotion", "zoom_out") ?: "zoom_out",
+                homeMorphEnabled = prefs.getBoolean("homeMorphEnabled", false),
+                homeClockMorphStyle = prefs.getString("homeClockMorphStyle", "default") ?: "default",
+                homeWallpaperMorphStyle = prefs.getString("homeWallpaperMorphStyle", "default") ?: "default",
+                morphDurationMs = prefs.getInt("morphDurationMs", 700),
+                homeClockX = prefs.getFloat("homeClockX", 0.5f),
+                homeClockY = prefs.getFloat("homeClockY", 0.48f),
+                homeClockSize = prefs.getFloat("homeClockSize", 0.13f),
+                homeClockStretch = prefs.getFloat("homeClockStretch", 1.0f),
+                homeFontFamily = prefs.getString("homeFontFamily", "Roboto") ?: "Roboto",
+                homeClockFormat = prefs.getString("homeClockFormat", "HH:MM") ?: "HH:MM",
+                homeClockColor = prefs.getInt("homeClockColor", -1),
+                homeClockOpacity = prefs.getFloat("homeClockOpacity", 1.0f),
+                homeClockOutline = prefs.getBoolean("homeClockOutline", false),
+                homeClockShadow = prefs.getBoolean("homeClockShadow", false),
+                customCutoutEnabled = prefs.getBoolean("customCutoutEnabled", false),
+                wakeSubjectMotion = prefs.getString("wakeSubjectMotion", "sync") ?: "sync",
+                wakeSubjectDurationMs = prefs.getInt("wakeSubjectDurationMs", 1000),
+                chargingStyle = prefs.getString("chargingStyle", "off") ?: "off",
+                chargingLayer = prefs.getString("chargingLayer", "both") ?: "both",
+                chargingSpeedModeEnabled = prefs.getBoolean("chargingSpeedModeEnabled", false),
+                chargingStyleNormal = prefs.getString("chargingStyleNormal", "shimmer") ?: "shimmer",
+                chargingStyleFast = prefs.getString("chargingStyleFast", "aurora") ?: "aurora",
+                chargingStyleSuperFast = prefs.getString("chargingStyleSuperFast", "prism_ripple") ?: "prism_ripple",
+                chargingDurationMs = prefs.getInt("chargingDurationMs", 2000),
+                wakeClockDurationMs = prefs.getInt("wakeClockDurationMs", 1000),
+                wakeWallpaperDurationMs = prefs.getInt("wakeWallpaperDurationMs", 1000),
                 separateHomeFraming = prefs.getBoolean("separateHomeFraming", false),
                 homePhotoScale = prefs.getFloat("homePhotoScale", 1.0f),
                 homePhotoOffsetX = prefs.getFloat("homePhotoOffsetX", 0.0f),
@@ -354,6 +439,10 @@ data class WallpaperConfig(
                 customTextSize = prefs.getFloat("customTextSize", 0.036f),
                 customTextColor = prefs.getInt("customTextColor", -1),
                 customTextAllCaps = prefs.getBoolean("customTextAllCaps", false),
+                customTextFont = prefs.getString("customTextFont", prefs.getString("dateFont", "Roboto") ?: "Roboto") ?: "Roboto",
+                customTextAnimStyle = prefs.getString("customTextAnimStyle", "off") ?: "off",
+                customTextAnimDurationMs = prefs.getInt("customTextAnimDurationMs", 1000),
+                customTextAnimDelayMs = prefs.getInt("customTextAnimDelayMs", 0),
                 stickers = try {
                     val raw = prefs.getString("stickersJson", null)
                     if (!raw.isNullOrBlank()) stickerJson.decodeFromString<List<StickerItem>>(raw) else emptyList()
