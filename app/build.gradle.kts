@@ -106,6 +106,9 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.backdrop)
     implementation(libs.lottie.compose)
+    implementation(libs.onnxruntime.android)
+    implementation(libs.androidx.graphics.path)
+    implementation(libs.androidx.work.runtime.ktx)
 
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
