@@ -65,6 +65,7 @@ import androidx.compose.ui.res.stringResource
 import com.dipesht16.riftwalls.R
 import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import com.dipesht16.riftwalls.data.model.WallpaperData
+import com.dipesht16.riftwalls.data.service.BackgroundInpainter
 import com.dipesht16.riftwalls.service.BitmapLoader
 import com.dipesht16.riftwalls.service.ClockGlassRenderer
 import com.dipesht16.riftwalls.service.DepthWallpaperService
@@ -433,14 +434,25 @@ object WallpaperApplier {
         target: WallpaperApplyTarget
     ): Result<String?> = runCatching {
         val existingHomeBg = WallpaperConfig.getHomeBackgroundPath(context)
+        val resolvedInpainted = when {
+            !data.inpaintedBackgroundPath.isNullOrBlank() && java.io.File(data.inpaintedBackgroundPath).exists() ->
+                data.inpaintedBackgroundPath
+            config.depthEnabled && !data.originalImagePath.isNullOrBlank() && !data.foregroundImagePath.isNullOrBlank() ->
+                BackgroundInpainter.inpaintFromMask(context, data.originalImagePath, data.foregroundImagePath)
+            else -> null
+        }
         val updatedConfig = config.copy(
             liveDisplayTarget = target.configKey,
-            homeBackgroundPath = existingHomeBg
+            homeBackgroundPath = existingHomeBg,
+            inpaintedBackgroundPath = resolvedInpainted,
+            depthMapPath = data.depthMapPath
         )
         updatedConfig.saveToSharedPreferences(
             context = context,
             backgroundImagePath = data.originalImagePath,
-            foregroundImagePath = data.foregroundImagePath
+            foregroundImagePath = data.foregroundImagePath,
+            inpaintedImagePath = resolvedInpainted,
+            depthMapImagePath = data.depthMapPath
         )
         val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
             putExtra(

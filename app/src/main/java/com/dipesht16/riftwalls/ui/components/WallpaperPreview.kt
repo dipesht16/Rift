@@ -20,6 +20,7 @@ import com.dipesht16.riftwalls.data.model.AppSettings
 import com.dipesht16.riftwalls.service.BitmapLoader
 import com.dipesht16.riftwalls.service.ClockDrawPass
 import com.dipesht16.riftwalls.service.ClockGlassRenderer
+import com.dipesht16.riftwalls.service.DepthParallaxRenderer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -57,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -116,7 +118,8 @@ fun WallpaperPreview(
     customTextReplayToken: Int = 0,
     previewHomeFraming: Boolean = false,
     previewTonePreset: String = "auto",
-    allowCompactGyro: Boolean = false
+    allowCompactGyro: Boolean = false,
+    pauseGyro: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -154,7 +157,7 @@ fun WallpaperPreview(
             } else 0f
 
             val parallaxActive = config.parallaxEnabled
-            val gyroPreviewActive = parallaxActive && config.gyroParallaxEnabled && (showFrame || allowCompactGyro || widthPx >= 500f)
+            val gyroPreviewActive = !pauseGyro && parallaxActive && config.gyroParallaxEnabled && (showFrame || allowCompactGyro || widthPx >= 500f)
             val (tiltX, tiltY) = rememberGyroParallaxOffset(enabled = gyroPreviewActive)
             val glintSync = if (gyroPreviewActive && config.liquidGlassClockEnabled && config.glassShimmerEnabled) {
                 tiltX * 0.18f
@@ -422,6 +425,9 @@ fun WallpaperPreview(
             }
 
             val isLowEndPreview = remember { AppSettings.load(context).isLowEndPreviewMode(context) }
+            val screenWidthPx = remember(context) {
+                context.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+            }
             val coilTargetWidthPx = if (isLowEndPreview) {
                 when {
                     showFrame -> (widthPx * 1.1f).roundToInt().coerceIn(480, 720)
@@ -429,38 +435,103 @@ fun WallpaperPreview(
                     else -> widthPx.roundToInt().coerceIn(180, 420)
                 }
             } else {
-                if (showFrame) {
-                    (widthPx * 3f).roundToInt().coerceAtLeast(1080)
-                } else if (widthPx >= 500f) {
-                    (widthPx * 1.5f).roundToInt().coerceAtLeast(1080)
-                } else {
-                    widthPx.roundToInt().coerceAtLeast(100)
+                when {
+                    showFrame -> (widthPx * config.photoScale.coerceIn(1f, 1.5f)).roundToInt()
+                        .coerceIn(480, (screenWidthPx * 1.5f).roundToInt())
+                    widthPx >= 500f -> (widthPx * 1.15f).roundToInt()
+                        .coerceIn(480, screenWidthPx)
+                    else -> (widthPx * 1.1f).roundToInt()
+                        .coerceIn(160, (screenWidthPx * 0.55f).roundToInt())
                 }
             }
+            val coilTargetHeightPx = (coilTargetWidthPx * (heightPx / widthPx.coerceAtLeast(1f)))
+                .roundToInt()
+                .coerceAtLeast(100)
 
             // Layer 1: Background Image or Placeholder
-            if (hasOriginalFile && data.originalImagePath != null) {
-                val bgRequest = remember(data.originalImagePath, coilTargetWidthPx, isLowEndPreview) {
+            val resolvedBgPath = if (
+                hasSubjectLayer &&
+                !data.inpaintedBackgroundPath.isNullOrBlank() &&
+                File(data.inpaintedBackgroundPath).exists()
+            ) {
+                data.inpaintedBackgroundPath
+            } else {
+                data.originalImagePath
+            }
+            if (hasOriginalFile && resolvedBgPath != null) {
+                val bgRequest = remember(resolvedBgPath, coilTargetWidthPx, coilTargetHeightPx, isLowEndPreview, showFrame, config.liquidGlassClockEnabled) {
                     ImageRequest.Builder(context)
-                        .data(File(data.originalImagePath))
-                        .size(coilTargetWidthPx)
-                        .allowRgb565(isLowEndPreview)
+                        .data(File(resolvedBgPath))
+                        .size(coilTargetWidthPx, coilTargetHeightPx)
+                        .allowRgb565(isLowEndPreview || (!showFrame && !config.liquidGlassClockEnabled))
                         .crossfade(false)
                         .build()
                 }
                 val bgPainter = rememberAsyncImagePainter(bgRequest)
-                Image(
-                    painter = bgPainter,
-                    contentDescription = "Wallpaper background",
-                    contentScale = ContentScale.Crop,
-                    colorFilter = toneColorFilter,
-                    modifier = bgTransformModifier
-                )
-                if (bgPainter.state is AsyncImagePainter.State.Loading) {
-                    WallpaperSkeletonBox(
-                        modifier = Modifier.fillMaxSize(),
-                        shape = RoundedCornerShape(0.dp)
+                val enableReliefPreview = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !isLowEndPreview &&
+                    gyroPreviewActive &&
+                    config.depthEnabled &&
+                    !data.depthMapPath.isNullOrBlank()
+                var reliefBitmaps by remember(resolvedBgPath, data.depthMapPath, enableReliefPreview) {
+                    mutableStateOf<Triple<Bitmap, Bitmap, Bitmap?>?>(null)
+                }
+                val reliefRenderer = remember { DepthParallaxRenderer() }
+                DisposableEffect(Unit) {
+                    onDispose { reliefRenderer.release() }
+                }
+                LaunchedEffect(resolvedBgPath, data.depthMapPath, enableReliefPreview, coilTargetWidthPx) {
+                    if (!enableReliefPreview || data.depthMapPath == null) {
+                        reliefBitmaps = null
+                        return@LaunchedEffect
+                    }
+                    val triple = withContext(Dispatchers.IO) {
+                        val b = BitmapLoader.loadOptimizedBitmap(resolvedBgPath, coilTargetWidthPx, (coilTargetWidthPx * 1.8f).roundToInt())
+                        val d = BitmapLoader.loadOptimizedBitmap(data.depthMapPath, 518, 920)
+                        val blur = b?.let { DepthParallaxRenderer.createQuarterResBlur(it) }
+                        if (b != null && d != null) Triple(b, d, blur) else null
+                    }
+                    reliefBitmaps = triple
+                }
+
+                val loadedRelief = reliefBitmaps
+                if (enableReliefPreview && loadedRelief != null) {
+                    val (reliefBg, reliefDepth, reliefBlur) = loadedRelief
+                    Canvas(modifier = bgTransformModifier) {
+                        val rectF = android.graphics.RectF(0f, 0f, size.width, size.height)
+                        val drew = reliefRenderer.drawReliefBackground(
+                            canvas = drawContext.canvas.nativeCanvas,
+                            destRect = rectF,
+                            bgBitmap = reliefBg,
+                            depthBitmap = reliefDepth,
+                            shiftXNorm = (pShiftX * 0.4f / size.width.coerceAtLeast(1f)),
+                            shiftYNorm = (pShiftY * 0.4f / size.height.coerceAtLeast(1f)),
+                            depthScale = 0.9f,
+                            highQuality = true,
+                            colorFilter = null,
+                            alpha = 255,
+                            blurBitmap = reliefBlur,
+                            dofStrength = config.depthOfFieldStrength,
+                            depthLightStrength = if (config.depthLightingEnabled) 1f else 0f
+                        )
+                        if (!drew) {
+                            drawContext.canvas.nativeCanvas.drawBitmap(reliefBg, null, rectF, null)
+                        }
+                    }
+                } else {
+                    Image(
+                        painter = bgPainter,
+                        contentDescription = "Wallpaper background",
+                        contentScale = ContentScale.Crop,
+                        colorFilter = toneColorFilter,
+                        modifier = bgTransformModifier
                     )
+                    if (bgPainter.state is AsyncImagePainter.State.Loading) {
+                        WallpaperSkeletonBox(
+                            modifier = Modifier.fillMaxSize(),
+                            shape = RoundedCornerShape(0.dp)
+                        )
+                    }
                 }
             } else {
                 val emptyIconSize = with(density) { (widthPx * 0.16f).coerceIn(28f, 160f).toDp() }
@@ -629,10 +700,10 @@ fun WallpaperPreview(
 
             // Layer 3: Foreground transparent cutout subject
             if (hasSubjectLayer && data.foregroundImagePath != null) {
-                val fgRequest = remember(data.foregroundImagePath, coilTargetWidthPx) {
+                val fgRequest = remember(data.foregroundImagePath, coilTargetWidthPx, coilTargetHeightPx) {
                     ImageRequest.Builder(context)
                         .data(File(data.foregroundImagePath))
-                        .size(coilTargetWidthPx)
+                        .size(coilTargetWidthPx, coilTargetHeightPx)
                         .crossfade(false)
                         .build()
                 }

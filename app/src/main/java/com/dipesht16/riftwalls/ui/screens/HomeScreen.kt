@@ -401,13 +401,20 @@ fun HomeScreen(
                     baseUrl = baseUrl,
                     item = item
                 )
+                val depthAssets = RemoteCatalogRepository.getOrCacheDepthAssets(
+                    context = context,
+                    baseUrl = baseUrl,
+                    item = item
+                )
                 downloadingPresetName = null
                 previewSheetState = Triple(
                     item,
                     WallpaperData(
                         originalImagePath = bgPath,
                         sourceImagePath = bgPath,
-                        foregroundImagePath = fgPath
+                        foregroundImagePath = fgPath,
+                        inpaintedBackgroundPath = depthAssets.inpaintedBgPath,
+                        depthMapPath = depthAssets.depthMapPath
                     ),
                     item.config.toWallpaperConfig()
                 )
@@ -1258,7 +1265,9 @@ fun HomeScreen(
                                     project.config.saveToSharedPreferences(
                                         context = context,
                                         backgroundImagePath = project.originalImagePath,
-                                        foregroundImagePath = project.foregroundImagePath
+                                        foregroundImagePath = project.foregroundImagePath,
+                                        inpaintedImagePath = project.inpaintedBackgroundPath,
+                                        depthMapImagePath = project.depthMapPath
                                     )
                                     loadProjects()
                                     snackbarHostState.showSnackbar("\"${project.name}\" marked as active wallpaper")
@@ -1511,20 +1520,9 @@ fun HomeScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                val sheetPreviewConfig = remember(wpConfig, isHighPerformance) {
-                    if (isHighPerformance && wpConfig.depthEnabled) {
-                        wpConfig.copy(
-                            parallaxEnabled = true,
-                            gyroParallaxEnabled = true,
-                            parallaxStrength = wpConfig.parallaxStrength.coerceAtLeast(0.55f)
-                        )
-                    } else {
-                        wpConfig
-                    }
-                }
                 WallpaperPreview(
                     data = wpData,
-                    config = sheetPreviewConfig,
+                    config = wpConfig,
                     showFrame = true,
                     modifier = Modifier.height(350.dp)
                 )
@@ -2031,6 +2029,7 @@ private fun RemoteGridContent(
                         onAssetsLoaded = { data -> previewCache[item.id] = data },
                         isFavorite = item.id in favoriteIds,
                         isHighPerformance = isHighPerformance,
+                        isScrolling = gridState.isScrollInProgress,
                         onToggleFavorite = { onToggleFav(item.id) },
                         onClick = { onClickItem(item) }
                     )
@@ -2127,18 +2126,7 @@ private fun CollectionCoverflowCarousel(
             val isFocused = page == pagerState.currentPage
             val shape = RoundedCornerShape(26.dp)
 
-            val wpConfig = remember(item.config, isHighPerformance) {
-                val base = item.config.toWallpaperConfig()
-                if (isHighPerformance && base.depthEnabled) {
-                    base.copy(
-                        parallaxEnabled = true,
-                        gyroParallaxEnabled = true,
-                        parallaxStrength = base.parallaxStrength.coerceAtLeast(0.55f)
-                    )
-                } else {
-                    base
-                }
-            }
+            val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
 
             var previewData by remember(item.id, baseUrl) { mutableStateOf(previewCache[item.id]) }
             LaunchedEffect(item.id, baseUrl) {
@@ -2196,6 +2184,7 @@ private fun CollectionCoverflowCarousel(
                             config = wpConfig,
                             showFrame = false,
                             allowCompactGyro = isHighPerformance && isFocused,
+                            pauseGyro = pagerState.isScrollInProgress,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -2399,24 +2388,14 @@ private fun RemoteWallpaperCard(
     onAssetsLoaded: (WallpaperData) -> Unit,
     isFavorite: Boolean,
     isHighPerformance: Boolean = false,
+    isScrolling: Boolean = false,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
     val shape = RoundedCornerShape(18.dp)
-    val wpConfig = remember(item.config, isHighPerformance) {
-        val base = item.config.toWallpaperConfig()
-        if (isHighPerformance && base.depthEnabled) {
-            base.copy(
-                parallaxEnabled = true,
-                gyroParallaxEnabled = true,
-                parallaxStrength = base.parallaxStrength.coerceAtLeast(0.55f)
-            )
-        } else {
-            base
-        }
-    }
+    val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
     var previewData by remember(item.id, baseUrl) { mutableStateOf(cachedData) }
 
     LaunchedEffect(item.id, baseUrl) {
@@ -2466,6 +2445,7 @@ private fun RemoteWallpaperCard(
                 config = wpConfig,
                 showFrame = false,
                 allowCompactGyro = isHighPerformance,
+                pauseGyro = isScrolling,
                 modifier = Modifier.fillMaxSize()
             )
         } else {

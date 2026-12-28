@@ -29,6 +29,8 @@ data class RemoteWallpaperItem(
     val thumb: String,
     val bg: String,
     val fg: String? = null,
+    val bgInpainted: String? = null,
+    val depthMap: String? = null,
     val config: RemoteWallpaperConfig = RemoteWallpaperConfig()
 ) {
     fun resolveUrl(baseUrl: String, path: String): String {
@@ -321,6 +323,56 @@ object RemoteCatalogRepository {
         }
 
         bgFile.absolutePath to fgPath
+    }
+
+    data class RemoteDepthAssets(
+        val inpaintedBgPath: String? = null,
+        val depthMapPath: String? = null
+    )
+
+    suspend fun getOrCacheDepthAssets(
+        context: Context,
+        baseUrl: String,
+        item: RemoteWallpaperItem
+    ): RemoteDepthAssets = withContext(Dispatchers.IO) {
+        val inpaintRel = item.bgInpainted?.takeIf { it.isNotBlank() }
+        val depthRel = item.depthMap?.takeIf { it.isNotBlank() }
+        if (inpaintRel == null && depthRel == null) return@withContext RemoteDepthAssets()
+
+        val dir = File(context.cacheDir, "remote_previews").apply { mkdirs() }
+        val safeId = item.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+
+        val inpaintUrl = inpaintRel?.let { item.resolveUrl(baseUrl, it) }
+        val inpaintFile = inpaintUrl?.let { url ->
+            val ext = url.substringAfterLast('.', "jpg").substringBefore('?').take(5).ifBlank { "jpg" }
+            File(dir, "${safeId}_inpainted.$ext")
+        }
+
+        val depthUrl = depthRel?.let { item.resolveUrl(baseUrl, it) }
+        val depthFile = depthUrl?.let { url ->
+            val ext = url.substringAfterLast('.', "png").substringBefore('?').take(5).ifBlank { "png" }
+            File(dir, "${safeId}_depth.$ext")
+        }
+
+        coroutineScope {
+            val inpaintDeferred = async {
+                if (inpaintUrl != null && inpaintFile != null && (!inpaintFile.exists() || inpaintFile.length() == 0L)) {
+                    runCatching { downloadBinary(inpaintUrl, inpaintFile) }
+                }
+            }
+            val depthDeferred = async {
+                if (depthUrl != null && depthFile != null && (!depthFile.exists() || depthFile.length() == 0L)) {
+                    runCatching { downloadBinary(depthUrl, depthFile) }
+                }
+            }
+            inpaintDeferred.await()
+            depthDeferred.await()
+        }
+
+        RemoteDepthAssets(
+            inpaintedBgPath = inpaintFile?.takeIf { it.exists() && it.length() > 0L }?.absolutePath,
+            depthMapPath = depthFile?.takeIf { it.exists() && it.length() > 0L }?.absolutePath
+        )
     }
 
     suspend fun getOrCachePreviewAssets(
