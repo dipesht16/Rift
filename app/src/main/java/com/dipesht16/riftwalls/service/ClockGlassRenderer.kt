@@ -182,9 +182,10 @@ object ClockGlassRenderer {
             this.typeface = typeface
             letterSpacing = config.letterSpacing / 100f
         }
+        val isStacked = config.clockFormat == "HH/MM" && timeText.contains('/')
+        fitTextSizeToWidth(paint, timeText, isStacked, canvasWidth * 0.90f)
         val fm = paint.fontMetrics
         val y = clockY - fm.ascent
-        val isStacked = config.clockFormat == "HH/MM" && timeText.contains('/')
         val extraStackH = if (isStacked) paint.textSize * config.clockLineSpacing else 0f
         val pivotY = clockY + (fm.descent - fm.ascent + extraStackH) / 2f
         val firstLine = if (isStacked) timeText.substringBefore('/') else timeText
@@ -229,9 +230,11 @@ object ClockGlassRenderer {
             alpha = (config.textOpacity * 255).roundToInt().coerceIn(0, 255)
         }
 
+        val isStacked = config.clockFormat == "HH/MM" && timeText.contains('/')
+        fitTextSizeToWidth(basePaint, timeText, isStacked, canvasWidth * 0.90f)
+
         val fm = basePaint.fontMetrics
         val y = clockY - fm.ascent
-        val isStacked = config.clockFormat == "HH/MM" && timeText.contains('/')
         val extraStackH = if (isStacked) basePaint.textSize * config.clockLineSpacing else 0f
         val pivotY = clockY + (fm.descent - fm.ascent + extraStackH) / 2f
 
@@ -1064,6 +1067,32 @@ object ClockGlassRenderer {
 
     private val threadLocalBounds = object : ThreadLocal<android.graphics.Rect>() {
         override fun initialValue(): android.graphics.Rect = android.graphics.Rect()
+    }
+
+    private fun fitTextSizeToWidth(
+        paint: Paint,
+        text: String,
+        isStacked: Boolean,
+        maxWidth: Float
+    ) {
+        if (text.isEmpty() || maxWidth <= 0f) return
+        val bounds = threadLocalBounds.get()!!
+        val measuredW = if (isStacked && text.contains('/')) {
+            val parts = text.split('/', limit = 2)
+            val p0 = parts.getOrElse(0) { "" }
+            val p1 = parts.getOrElse(1) { "" }
+            paint.getTextBounds(p0, 0, p0.length, bounds)
+            val w0 = max(paint.measureText(p0), bounds.width().toFloat())
+            paint.getTextBounds(p1, 0, p1.length, bounds)
+            val w1 = max(paint.measureText(p1), bounds.width().toFloat())
+            max(w0, w1)
+        } else {
+            paint.getTextBounds(text, 0, text.length, bounds)
+            max(paint.measureText(text), bounds.width().toFloat())
+        }
+        if (measuredW > maxWidth) {
+            paint.textSize = (paint.textSize * (maxWidth / measuredW)).coerceAtLeast(8f)
+        }
     }
 
     private fun visualCenteredStartX(text: String, centerX: Float, paint: Paint): Float {
