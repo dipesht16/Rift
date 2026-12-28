@@ -2,21 +2,21 @@
   "versionCode": 12,
   "versionName": "2.1.9",
   "apkUrl": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-universal.apk",
-  "sha256": "42f9bff688e2398d25f1f7f44dae7f2a371f46422b66399d06f515008e012514",
+  "sha256": "545ebf0126ae4fe165c5a09208d2e0c8ba0fc80f74c125f63edab60763fb7803",
   "apks": {
     "arm64-v8a": {
       "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-arm64-v8a.apk",
-      "sha256": "3aaa970331ead22012e7e80fc2e863b7ff605620b99665fe004231fa6835c3cd"
+      "sha256": "ccb8a79becb508ce28004a813928327341ac9c5d4c873f178acb8f1d31fac6ca"
     },
     "armeabi-v7a": {
       "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-armeabi-v7a.apk",
-      "sha256": "ddcccb94593572b47153b0e118612c22f9f7973bd130f85eeaee169f4257b372"
+      "sha256": "20c4e8ee54ee73c15ce74c813a69450f9d2a790fd5a1e0b0d8f6af121667e924"
     },
     "x86_64": {
       "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-x86_64.apk",
-      "sha256": "2b4fa82ef11ed60a5fd16889aca0e4e74f2a437f9ad85f520b90eb23dd005bf5"
+      "sha256": "2ae8609dff5617a061209b566cc9ee6b9970b21f6d73d2070121672a38e39bf4"
     }
   },
-  "changelog": "Full Changelog: https://github.com/dipesht16/Rift/compare/v2.1.8...v2.1.9",
+  "changelog": "Rift Walls v2.1.9\nBuild your own iOS & OriginOS-style depth wallpapers directly on Android \u2014 or explore ready-made drops.\nWhat's new\n\u2022 True 3D Depth Parallax & Depth-of-Field (ONNX): paired ML Kit subject segmentation with Depth Anything V2 (DepthModelManager + BackgroundInpainter) and an OpenGL ES multi-step parallax shader (DepthParallaxRenderer) for smooth 3D depth separation, background disocclusion fill, subtle Depth-of-Field blur, and 3D wake-up zoom.\n\u2022 Zero-Typing AI Auto-Design (Beta): tap the AI button in Studio to analyze your photo's subject headroom, lighting, and depth map, then pick from 4 instant styles (Editorial, Minimal, Bold, Depth 3D) with 1-tap modifiers (Date, Blur (DoF), 3D Motion, Lock Font) and Remix variations.\n\u2022 Background Update Notifications & In-App Check: added optional WorkManager update checks (Settings \u2192 Updates \u2192 Update Notifications) that notify you once when a new release is out, plus an improved Check for Updates row that opens the update dialog directly and distinguishes offline errors from being up to date.\nWhat's changed\n\u2022 Device-Resolution Previews: Explore and Collection preview cards now render at your phone's native screen resolution instead of upscaling/decoding full 4K assets unnecessarily, keeping scrolling crisp and responsive across low-, mid-, and high-tier devices.\n\u2022 Conditional Gyro Parallax: gyro tilt preview in Explore/Collection only runs on items where gyro parallax is enabled, reducing idle GPU/sensor work while scrolling.\n\u2022 Centered Studio Loading Dialog: Studio loading states (image import, subject detection, depth model download, and wallpaper apply) now appear in the same centered Liquid Glass loading card used when publishing, keeping the phone preview frame unobstructed.\n\u2022 Date Position Reset: added quick reset actions for Date Pos X and Date Pos Y in Studio.\n\u2022 Full Localization: translated all new Update, Notification, and AI Auto-Design strings across all 6 supported languages (English, Espa\u00f1ol, \u0939\u093f\u0928\u094d\u0926\u0940, Bahasa Indonesia, Portugu\u00eas (BR), and \u0420\u0443\u0441\u0441\u043a\u0438\u0439).\nWhat's fixed\n\u2022 Android 16 / OEM Folder Picker: switched Studio's photo & Subject PNG pickers to PickVisualMedia and OpenDocument, fixing empty-folder issues when browsing albums/folders on Android 16 (SDK 36) devices such as Vivo.\n\u2022 Clock Screen-Bounds Clamping: prevented oversized clocks from drifting outside the visible screen area across different device resolutions and aspect ratios.\n\u2022 Update Dialog on Notification Tap & App Start: added onNewIntent handling in MainActivity so tapping an update notification opens the update dialog reliably whether the app is cold-started or already running.\nThank you\nThank you to everyone who reported issues, shared device logs, and tested fixes \u2014 especially the Vivo Android 16 folder report, clock alignment feedback, and update-checker feedback that helped shape v2.1.9.\nWhich APK?\n\u2022 Most phones: arm64-v8a (recommended, smallest size).\n\u2022 Older 32-bit phones: armeabi-v7a.\n\u2022 Not sure: universal (larger, works everywhere).\n\u2022 x86_64 is for Chromebooks and Android emulators.\nInstall\n1. Download one APK from the Assets list below.\n2. Open it on your Android device to install. Installing over an older Rift Walls keeps your saved projects and settings.\n3. If your phone shows two lock-screen clocks, open Settings \u2192 Hide Stock Lock Clock for brand-specific steps.\nWhat's Changed\n\u2022 Update version.json for v2.1.9 by @github-actions[bot] in https://github.com/dipesht16/Rift/pull/45\nFull Changelog: https://github.com/dipesht16/Rift/compare/v2.1.8...v2.1.9",
   "forceUpdate": false
 }
