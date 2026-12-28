@@ -12,6 +12,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +53,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -59,6 +65,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -112,7 +120,12 @@ import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import com.dipesht16.riftwalls.data.model.WallpaperData
 import com.dipesht16.riftwalls.data.model.WallpaperProject
 import com.dipesht16.riftwalls.data.repository.ProjectRepository
+import com.dipesht16.riftwalls.data.service.AiDesignStyle
+import com.dipesht16.riftwalls.data.service.AiSceneAnalysis
+import com.dipesht16.riftwalls.data.service.AutoDesignEngine
+import com.dipesht16.riftwalls.data.service.BackgroundInpainter
 import com.dipesht16.riftwalls.data.service.BatteryOptimizationHelper
+import com.dipesht16.riftwalls.data.service.DepthModelManager
 import com.dipesht16.riftwalls.data.service.FileManager
 import com.dipesht16.riftwalls.data.service.SegmentationService
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -195,6 +208,7 @@ fun StudioScreen(
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showBatteryOptDialog by remember { mutableStateOf(false) }
     var showApplySheet by remember { mutableStateOf(false) }
+    var showAiSheet by remember { mutableStateOf(false) }
     var showUpdateSavedDialog by remember { mutableStateOf(false) }
     var savedProjectId by rememberSaveable { mutableStateOf(existingProject?.id) }
     var savedProjectRecord by remember { mutableStateOf(existingProject) }
@@ -245,27 +259,7 @@ fun StudioScreen(
     val currentWallpaperData by androidx.compose.runtime.rememberUpdatedState(wallpaperData)
     val currentWallpaperConfig by androidx.compose.runtime.rememberUpdatedState(wallpaperConfig)
 
-    fun launchGalleryImagePicker(launcher: androidx.activity.result.ActivityResultLauncher<Intent>) {
-        val galleryIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            launcher.launch(galleryIntent)
-        } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
-                type = "image/*"
-                addCategory(Intent.CATEGORY_OPENABLE)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            launcher.launch(Intent.createChooser(fallback, "Select Image"))
-        }
-    }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun handlePickedPhotoUri(uri: android.net.Uri) {
         scope.launch {
             isLoading = true
             loadingText = "Loading image..."
@@ -293,6 +287,18 @@ fun StudioScreen(
                     loadingText = "Detecting subject..."
                     SegmentationService.segmentSubject(context, canvasPath)
                 }
+                val inpaintedPath = if (maskPath != null) {
+                    loadingText = "Refining background depth..."
+                    BackgroundInpainter.inpaintFromMask(context, canvasPath, maskPath)
+                } else null
+                val depthPath = if (DepthModelManager.isSupportedDevice(context)) {
+                    loadingText = if (DepthModelManager.isModelDownloaded(context)) {
+                        "Estimating 3D depth map..."
+                    } else {
+                        "Downloading 3D depth AI model..."
+                    }
+                    DepthModelManager.estimateDepthMap(context, canvasPath)
+                } else null
 
                 // Clean up previous images only if not belonging to an existing saved project
                 if (existingProject == null) {
@@ -303,13 +309,17 @@ fun StudioScreen(
                     if (!skipAutoCutout) {
                         FileManager.deleteImage(curData.foregroundImagePath)
                     }
+                    FileManager.deleteImage(curData.inpaintedBackgroundPath)
+                    FileManager.deleteImage(curData.depthMapPath)
                 }
 
                 onDataChanged(
                     curData.copy(
                         originalImagePath = canvasPath,
                         sourceImagePath = savedPath,
-                        foregroundImagePath = maskPath
+                        foregroundImagePath = maskPath,
+                        inpaintedBackgroundPath = inpaintedPath,
+                        depthMapPath = depthPath
                     )
                 )
                 isLoading = false
@@ -334,10 +344,33 @@ fun StudioScreen(
         }
     }
 
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) handlePickedPhotoUri(uri)
+    }
+
+    val fallbackDocPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) handlePickedPhotoUri(uri)
+    }
+
+    fun launchPhotoPicker() {
+        try {
+            photoPickerLauncher.launch(
+                androidx.activity.result.PickVisualMediaRequest(
+                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                )
+            )
+        } catch (_: Exception) {
+            fallbackDocPickerLauncher.launch(arrayOf("image/*"))
+        }
+    }
+
     val subjectPngLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isLoading = true
@@ -377,10 +410,17 @@ fun StudioScreen(
             try {
                 val curData = currentWallpaperData
                 val maskPath = SegmentationService.segmentSubject(context, bgPath)
+                val inpaintedPath = if (maskPath != null) {
+                    loadingText = "Refining background depth..."
+                    BackgroundInpainter.inpaintFromMask(context, bgPath, maskPath)
+                } else null
                 if (existingProject == null && curData.foregroundImagePath != null && curData.foregroundImagePath != maskPath) {
                     FileManager.deleteImage(curData.foregroundImagePath)
                 }
-                onDataChanged(curData.copy(foregroundImagePath = maskPath))
+                if (existingProject == null && curData.inpaintedBackgroundPath != null && curData.inpaintedBackgroundPath != inpaintedPath) {
+                    FileManager.deleteImage(curData.inpaintedBackgroundPath)
+                }
+                onDataChanged(curData.copy(foregroundImagePath = maskPath, inpaintedBackgroundPath = inpaintedPath))
                 isLoading = false
                 if (maskPath != null) {
                     if (!currentWallpaperConfig.depthEnabled) {
@@ -403,8 +443,9 @@ fun StudioScreen(
         scope.launch {
             if (existingProject == null) {
                 FileManager.deleteImage(curData.foregroundImagePath)
+                FileManager.deleteImage(curData.inpaintedBackgroundPath)
             }
-            onDataChanged(curData.copy(foregroundImagePath = null))
+            onDataChanged(curData.copy(foregroundImagePath = null, inpaintedBackgroundPath = null))
             snackbarHostState.showSnackbar("Subject PNG removed")
         }
     }
@@ -476,6 +517,8 @@ fun StudioScreen(
                     isActive = prev?.isActive ?: false,
                     originalImagePath = wallpaperData.originalImagePath,
                     foregroundImagePath = wallpaperData.foregroundImagePath,
+                    inpaintedBackgroundPath = wallpaperData.inpaintedBackgroundPath,
+                    depthMapPath = wallpaperData.depthMapPath,
                     configJson = WallpaperProject.encodeConfig(wallpaperConfig),
                     originalConfigJson = prev?.originalConfigJson ?: existingProject?.originalConfigJson
                 )
@@ -738,14 +781,19 @@ fun StudioScreen(
                     }
                 }
 
-                // Section 1: Phone Preview Area (tappable to pick photo when empty, or preview when loaded)
+                // Section 1: Phone Preview Area (centered) + AI button aligned above Reset on the right
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                ) {
                 Box(
                     modifier = Modifier
                         .height(360.dp)
-                        .align(Alignment.CenterHorizontally)
+                        .align(Alignment.Center)
                         .clickable(enabled = !isLoading) {
                             if (!hasImage) {
-                                launchGalleryImagePicker(photoPickerLauncher)
+                                launchPhotoPicker()
                             } else {
                                 onOpenPreview()
                             }
@@ -827,7 +875,7 @@ fun StudioScreen(
                         ) {
                             IconButton(
                                 onClick = {
-                                    launchGalleryImagePicker(photoPickerLauncher)
+                                    launchPhotoPicker()
                                 },
                                 modifier = Modifier.size(32.dp)
                             ) {
@@ -874,20 +922,7 @@ fun StudioScreen(
                         }
                     }
 
-                    if (isLoading) {
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(24.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = AppColors.AccentGold)
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text(loadingText, color = Color.White, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    } else if (isDownloadingModel) {
+                    if (isDownloadingModel && !isLoading) {
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -916,15 +951,50 @@ fun StudioScreen(
                     }
                 }
 
+                    // "AI" button positioned on the right edge directly above the Reset button
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 12.dp)
+                            .size(44.dp)
+                            .liquidGlass(
+                                backdrop = backdrop,
+                                shape = CircleShape,
+                                isSelected = showAiSheet,
+                                useOpticalLens = appSettings.liquidGlassLens,
+                                surfaceAlpha = 0.22f
+                            )
+                            .clip(CircleShape)
+                            .clickable(enabled = !isLoading) {
+                                if (!hasImage) {
+                                    scope.launch { snackbarHostState.showSnackbar("Pick a photo first to use AI Design") }
+                                } else {
+                                    showAiSheet = !showAiSheet
+                                }
+                            }
+                    ) {
+                        Text(
+                            text = "AI",
+                            color = if (hasImage) AppColors.AccentGold else AppColors.TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val innerShape = RoundedCornerShape(22.dp)
 
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Top Nested Rounded Box: Silky Native Swipeable Liquid Glass Tab Bar
@@ -1096,10 +1166,10 @@ fun StudioScreen(
                                 editingHomeFraming = editingHomeFraming,
                                 onEditingHomeFramingChange = { editingHomeFraming = it },
                                 onPickOriginalPhoto = {
-                                    launchGalleryImagePicker(photoPickerLauncher)
+                                    launchPhotoPicker()
                                 },
                                 onPickSubjectPng = {
-                                    launchGalleryImagePicker(subjectPngLauncher)
+                                    subjectPngLauncher.launch(arrayOf("image/png", "image/*"))
                                 },
                                 onClearSubjectPng = { clearSubjectCutout() },
                                 onRunAutoCutout = { runAutoCutoutNow() },
@@ -1131,6 +1201,45 @@ fun StudioScreen(
                         }
                     }
                 }
+
+                // Inline AI Bottom Sheet covering Tab Nav + Controls while keeping Mobile Preview visible
+                BackHandler(enabled = showAiSheet) {
+                    showAiSheet = false
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showAiSheet,
+                    enter = slideInVertically(initialOffsetY = { h -> h }) + fadeIn(),
+                    exit = slideOutVertically(targetOffsetY = { h -> h }) + fadeOut(),
+                    modifier = Modifier.matchParentSize()
+                ) {
+                    AiAutoDesignPanel(
+                        wallpaperData = wallpaperData,
+                        currentConfig = wallpaperConfig,
+                        useOpticalLens = appSettings.liquidGlassLens,
+                        onConfigGenerated = onConfigChanged,
+                        onClose = { showAiSheet = false }
+                    )
+                }
+                }
+            }
+        }
+
+        if (isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) {},
+                contentAlignment = Alignment.Center
+            ) {
+                com.dipesht16.riftwalls.ui.components.LiquidGlassLoadingCard(
+                    message = loadingText,
+                    backdrop = backdrop,
+                    useOpticalLens = appSettings.liquidGlassLens
+                )
             }
         }
     }
@@ -2439,6 +2548,25 @@ private fun EffectsTabContent(
                 onValueChange = { onConfigChanged(config.copy(parallaxStrength = it)) },
                 onReset = { onConfigChanged(config.copy(parallaxStrength = 0.5f)) }
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            DepthSliderRow(
+                label = "Depth of Field",
+                valueText = "${(config.depthOfFieldStrength * 100).toInt()}%",
+                value = config.depthOfFieldStrength,
+                min = 0f,
+                max = 1.0f,
+                isEnabled = isEnabled,
+                onValueChange = { onConfigChanged(config.copy(depthOfFieldStrength = it)) },
+                onReset = { onConfigChanged(config.copy(depthOfFieldStrength = 0f)) }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            StudioToggleRow(
+                label = "Depth Lighting",
+                subtitle = "Subtle foreground pop & far-background vignette",
+                checked = config.depthLightingEnabled,
+                isEnabled = isEnabled,
+                onCheckedChange = { onConfigChanged(config.copy(depthLightingEnabled = it)) }
+            )
         }
         Spacer(modifier = Modifier.height(10.dp))
         StudioToggleRow(
@@ -2658,4 +2786,278 @@ private fun WakeDurationRow(
         },
         onReset = { onSelect(1000) }
     )
+}
+
+@Composable
+private fun AiAutoDesignPanel(
+    wallpaperData: WallpaperData,
+    currentConfig: WallpaperConfig,
+    useOpticalLens: Boolean,
+    onConfigGenerated: (WallpaperConfig) -> Unit,
+    onClose: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    var analysis by remember(wallpaperData.originalImagePath, wallpaperData.foregroundImagePath, wallpaperData.depthMapPath) {
+        mutableStateOf<AiSceneAnalysis?>(null)
+    }
+    var selectedStyle by remember { mutableStateOf(AiDesignStyle.EDITORIAL) }
+    var recommendedStyle by remember { mutableStateOf(AiDesignStyle.EDITORIAL) }
+    var showDateMod by remember { mutableStateOf(true) }
+    var dofMod by remember { mutableStateOf(false) }
+    var motionMod by remember { mutableStateOf(true) }
+    var lockFontMod by remember { mutableStateOf(false) }
+    var remixSeed by remember { mutableIntStateOf(0) }
+
+    fun applyCurrent(
+        style: AiDesignStyle = selectedStyle,
+        date: Boolean = showDateMod,
+        dof: Boolean = dofMod,
+        motion: Boolean = motionMod,
+        lockFont: Boolean = lockFontMod,
+        seed: Int = remixSeed
+    ) {
+        selectedStyle = style
+        showDateMod = date
+        dofMod = dof
+        motionMod = motion
+        lockFontMod = lockFont
+        remixSeed = seed
+        val scene = analysis ?: return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onConfigGenerated(
+            AutoDesignEngine.generateZeroTypingConfig(
+                base = currentConfig,
+                analysis = scene,
+                style = style,
+                showDate = date,
+                enableDof = dof,
+                enableMotion = motion,
+                lockFont = lockFont,
+                remixSeed = seed
+            )
+        )
+    }
+
+    LaunchedEffect(wallpaperData.originalImagePath, wallpaperData.foregroundImagePath, wallpaperData.depthMapPath) {
+        val result = AutoDesignEngine.analyzeScene(
+            originalPath = wallpaperData.originalImagePath,
+            foregroundPath = wallpaperData.foregroundImagePath,
+            depthMapPath = wallpaperData.depthMapPath
+        )
+        analysis = result
+        val best = AutoDesignEngine.recommendedStyle(result)
+        recommendedStyle = best
+        selectedStyle = best
+        dofMod = result.hasDepthMap
+        onConfigGenerated(
+            AutoDesignEngine.generateZeroTypingConfig(
+                base = currentConfig,
+                analysis = result,
+                style = best,
+                showDate = showDateMod,
+                enableDof = result.hasDepthMap,
+                enableMotion = motionMod,
+                lockFont = lockFontMod,
+                remixSeed = remixSeed
+            )
+        )
+    }
+
+    val panelShape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .liquidGlass(
+                shape = panelShape,
+                useOpticalLens = useOpticalLens,
+                surfaceAlpha = 0.88f
+            )
+            .clip(panelShape)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Testing Notice Banner
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(AppColors.AccentGold.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                .border(1.dp, AppColors.AccentGold.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.ai_beta_banner),
+                color = AppColors.AccentGold,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 14.sp
+            )
+        }
+
+        // Header: AI Picks + Remix + Close
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = AppColors.AccentGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.ai_picks_title),
+                        color = AppColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                val scene = analysis
+                val statusText = if (scene == null) {
+                    stringResource(R.string.ai_analyzing_scene)
+                } else {
+                    val topPct = (scene.subjectTopY * 100f).roundToInt()
+                    val skyLabel = if (scene.isDarkTop) "Dark mood" else "Bright sky"
+                    val depthLabel = if (scene.hasDepthMap) "3D Depth" else if (scene.hasSubject) "2-Plane" else "No cutout"
+                    "$skyLabel · Headroom $topPct% · $depthLabel"
+                }
+                Text(
+                    text = statusText,
+                    color = AppColors.TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .liquidGlass(shape = RoundedCornerShape(50))
+                        .clip(RoundedCornerShape(50))
+                        .clickable { applyCurrent(seed = remixSeed + 1) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.ai_remix_btn),
+                        color = AppColors.AccentGold,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .liquidGlass(shape = CircleShape)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onClose()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close AI Design",
+                        tint = AppColors.TextPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // Quick 1-Tap Modifier Toggles (Zero Typing)
+        val modDateLabel = stringResource(R.string.ai_mod_date)
+        val modDofLabel = stringResource(R.string.ai_mod_dof)
+        val modMotionLabel = stringResource(R.string.ai_mod_motion)
+        val modLockFontLabel = stringResource(R.string.ai_mod_lock_font)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val modifiers = listOf(
+                Triple(modDateLabel, showDateMod) { applyCurrent(date = !showDateMod) },
+                Triple(modDofLabel, dofMod) { applyCurrent(dof = !dofMod) },
+                Triple(modMotionLabel, motionMod) { applyCurrent(motion = !motionMod) },
+                Triple(modLockFontLabel, lockFontMod) { applyCurrent(lockFont = !lockFontMod) }
+            )
+            items(modifiers) { (label, active, onTap) ->
+                Box(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .liquidGlass(shape = RoundedCornerShape(50), isSelected = active)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onTap() }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (active) "✓ $label" else label,
+                        color = if (active) AppColors.AccentGold else AppColors.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        // 2x2 AI Style Cards
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AiDesignStyle.entries.chunked(2).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowItems.forEach { style ->
+                        val isSelected = selectedStyle == style
+                        val isBest = recommendedStyle == style
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .liquidGlass(shape = RoundedCornerShape(16.dp), isSelected = isSelected)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { applyCurrent(style = style) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    color = if (isSelected) AppColors.AccentGold else AppColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (isBest) {
+                                    Text(
+                                        text = stringResource(R.string.ai_best_badge),
+                                        color = AppColors.AccentGold,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .background(AppColors.AccentGold.copy(alpha = 0.18f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = style.subtitle,
+                                color = AppColors.TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

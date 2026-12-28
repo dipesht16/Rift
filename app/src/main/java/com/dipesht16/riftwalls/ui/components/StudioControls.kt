@@ -838,13 +838,15 @@ fun DateTabContent(
                 leftMax = 2.0f,
                 leftEnabled = slidersEnabled,
                 onLeftChange = { onConfigChanged(config.copy(dateHorizontalPos = it)) },
+                onLeftReset = { onConfigChanged(config.copy(dateHorizontalPos = 0.50f)) },
                 rightLabel = "Pos Y",
                 rightValueText = "${(config.dateVerticalPos * 100f).roundToInt()}%",
                 rightValue = config.dateVerticalPos,
                 rightMin = 0f,
                 rightMax = 2.0f,
                 rightEnabled = slidersEnabled,
-                onRightChange = { onConfigChanged(config.copy(dateVerticalPos = it)) }
+                onRightChange = { onConfigChanged(config.copy(dateVerticalPos = it)) },
+                onRightReset = { onConfigChanged(config.copy(dateVerticalPos = 0.205f)) }
             )
         }
 
