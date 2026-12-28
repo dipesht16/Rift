@@ -37,6 +37,9 @@
 
 </div>
 
+> [!NOTE]
+> **v2.1.9 Re-uploaded APK (Launch Crash Fix):** If you downloaded `v2.1.9` shortly after release and experienced a crash on startup, please re-download the updated APK from [Releases](https://github.com/dipesht16/Rift/releases/latest) and install it directly over your existing app (no uninstall needed; your saved projects and settings are preserved).
+
 ---
 
 <a id="screenshots"></a>
