@@ -14,7 +14,8 @@ data class AppSettings(
     val showGrid: Boolean = false,
     val liquidGlassLens: Boolean = false,
     val reduceDynamicBlur: Boolean = false,
-    val appTheme: String = "system"
+    val appTheme: String = "system",
+    val updateNotificationsEnabled: Boolean = true
 ) {
     fun save(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -26,6 +27,7 @@ data class AppSettings(
             .putBoolean(KEY_LIQUID_GLASS_LENS, liquidGlassLens)
             .putBoolean(KEY_REDUCE_DYNAMIC_BLUR, reduceDynamicBlur)
             .putString(KEY_APP_THEME, appTheme)
+            .putBoolean(KEY_UPDATE_NOTIFICATIONS, updateNotificationsEnabled)
             .apply()
     }
 
@@ -38,6 +40,7 @@ data class AppSettings(
         private const val KEY_LIQUID_GLASS_LENS = "liquid_glass_lens"
         private const val KEY_REDUCE_DYNAMIC_BLUR = "reduce_dynamic_blur"
         private const val KEY_APP_THEME = "app_theme"
+        private const val KEY_UPDATE_NOTIFICATIONS = "update_notifications"
 
         @Volatile
         private var cachedIsLowEnd: Boolean? = null
@@ -75,7 +78,8 @@ data class AppSettings(
                 showGrid = prefs.getBoolean(KEY_SHOW_GRID, false),
                 liquidGlassLens = prefs.getBoolean(KEY_LIQUID_GLASS_LENS, false) && supportsOpticalLens(),
                 reduceDynamicBlur = prefs.getBoolean(KEY_REDUCE_DYNAMIC_BLUR, false),
-                appTheme = prefs.getString(KEY_APP_THEME, "system") ?: "system"
+                appTheme = prefs.getString(KEY_APP_THEME, "system") ?: "system",
+                updateNotificationsEnabled = prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS, true)
             )
         }
     }

@@ -79,15 +79,29 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         enableMaxRefreshRate()
+        if (AppSettings.load(this).updateNotificationsEnabled) {
+            com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.schedulePeriodicCheck(this)
+        }
         setContent {
             val initialTheme = remember { AppSettings.load(this).appTheme }
             var currentTheme by remember { mutableStateOf(initialTheme) }
             DepthXTheme(themeId = currentTheme) {
                 DepthXApp(
+                    updateCheckTrigger = updateCheckTrigger,
                     onThemeChanged = { currentTheme = it },
                     onSplashFinished = { enableMaxRefreshRate() }
                 )
             }
+        }
+    }
+
+    private var updateCheckTrigger by mutableIntStateOf(0)
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("open_update_check", false)) {
+            updateCheckTrigger++
         }
     }
 
@@ -149,6 +163,7 @@ private object Routes {
 
 @Composable
 private fun DepthXApp(
+    updateCheckTrigger: Int = 0,
     onThemeChanged: (String) -> Unit,
     onSplashFinished: () -> Unit = {}
 ) {
@@ -168,8 +183,11 @@ private fun DepthXApp(
     var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        pendingUpdate = AppUpdater.checkForUpdate(context)
+    LaunchedEffect(updateCheckTrigger) {
+        val info = AppUpdater.checkForUpdate(context)
+        if (info != null) {
+            pendingUpdate = info
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -198,7 +216,9 @@ private fun DepthXApp(
                         studioConfig = project.config
                         studioData = WallpaperData(
                             originalImagePath = project.originalImagePath,
-                            foregroundImagePath = project.foregroundImagePath
+                            foregroundImagePath = project.foregroundImagePath,
+                            inpaintedBackgroundPath = project.inpaintedBackgroundPath,
+                            depthMapPath = project.depthMapPath
                         )
                     } else {
                         studioConfig = WallpaperConfig()
@@ -274,7 +294,9 @@ private fun DepthXApp(
                         studioData = studioData.copy(
                             originalImagePath = newOrigPath,
                             sourceImagePath = cropSourcePath,
-                            foregroundImagePath = newMaskPath
+                            foregroundImagePath = newMaskPath,
+                            inpaintedBackgroundPath = null,
+                            depthMapPath = null
                         )
                         navController.popBackStack()
                     },
@@ -291,7 +313,10 @@ private fun DepthXApp(
                     initialMaskPath = studioData.foregroundImagePath,
                     onApply = { newMaskPath ->
                         val oldFg = studioData.foregroundImagePath
-                        studioData = studioData.copy(foregroundImagePath = newMaskPath)
+                        studioData = studioData.copy(
+                            foregroundImagePath = newMaskPath,
+                            inpaintedBackgroundPath = null
+                        )
                         if (editingProject == null) {
                             scope.launch {
                                 FileManager.deleteImage(oldFg)

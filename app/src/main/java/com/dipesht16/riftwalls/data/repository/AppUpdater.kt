@@ -29,6 +29,12 @@ data class AppUpdateInfo(
     val forceUpdate: Boolean = false
 )
 
+sealed class UpdateCheckResult {
+    data class Available(val info: AppUpdateInfo) : UpdateCheckResult()
+    data object UpToDate : UpdateCheckResult()
+    data object Error : UpdateCheckResult()
+}
+
 object AppUpdater {
     const val VERSION_JSON_URL =
         "https://raw.githubusercontent.com/dipesht16/Rift/main/version.json"
@@ -38,7 +44,10 @@ object AppUpdater {
         isLenient = true
     }
 
-    suspend fun checkForUpdate(context: Context): AppUpdateInfo? = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdate(context: Context): AppUpdateInfo? =
+        (checkForUpdateResult(context) as? UpdateCheckResult.Available)?.info
+
+    suspend fun checkForUpdateResult(context: Context): UpdateCheckResult = withContext(Dispatchers.IO) {
         val currentVersionCode = getCurrentVersionCode(context)
         val url = URL("$VERSION_JSON_URL?t=${System.currentTimeMillis()}")
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -48,7 +57,7 @@ object AppUpdater {
             useCaches = false
         }
         try {
-            if (conn.responseCode !in 200..299) return@withContext null
+            if (conn.responseCode !in 200..299) return@withContext UpdateCheckResult.Error
             val raw = conn.inputStream.bufferedReader().use { it.readText() }
             val info = json.decodeFromString<AppUpdateInfo>(raw)
             if (info.versionCode > currentVersionCode) {
@@ -60,7 +69,7 @@ object AppUpdater {
                 val hasInlineChangelog = info.changelog.isNotBlank() &&
                     !info.changelog.equals("Release $tag", ignoreCase = true) &&
                     !info.changelog.equals("Release ${info.versionName}", ignoreCase = true)
-                if (hasInlineChangelog) {
+                val resolved = if (hasInlineChangelog) {
                     info
                 } else {
                     val releaseNotes = fetchGithubReleaseNotes(info.versionName)
@@ -70,11 +79,12 @@ object AppUpdater {
                         info
                     }
                 }
+                UpdateCheckResult.Available(resolved)
             } else {
-                null
+                UpdateCheckResult.UpToDate
             }
         } catch (_: Exception) {
-            null
+            UpdateCheckResult.Error
         } finally {
             conn.disconnect()
         }

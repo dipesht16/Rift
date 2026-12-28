@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +57,8 @@ import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -121,6 +125,7 @@ import com.dipesht16.riftwalls.R
 import com.dipesht16.riftwalls.data.model.AppSettings
 import com.dipesht16.riftwalls.data.service.AppLanguageManager
 import com.dipesht16.riftwalls.data.service.BatteryOptimizationHelper
+import com.dipesht16.riftwalls.data.service.DepthModelManager
 import com.dipesht16.riftwalls.data.service.FileManager
 import com.dipesht16.riftwalls.ui.components.AuroraMeshBackground
 import com.dipesht16.riftwalls.ui.components.LiquidGlassAlertDialog
@@ -149,17 +154,19 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val backdrop = rememberLayerBackdrop()
-    val bgBackdrop = rememberLayerBackdrop()
-    val scrollState = rememberScrollState()
+    val listState = rememberLazyListState()
 
     var settings by remember { mutableStateOf(AppSettings.load(context)) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+    var depthModelSizeBytes by remember { mutableLongStateOf(0L) }
     var isBatteryUnrestricted by remember {
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
     }
 
     LaunchedEffect(Unit) {
         cacheSizeBytes = FileManager.getCacheSizeBytes(context)
+        val modelFile = DepthModelManager.getModelFile(context)
+        depthModelSizeBytes = if (DepthModelManager.isModelDownloaded(context)) modelFile.length() else 0L
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -178,13 +185,34 @@ fun SettingsScreen(
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
-    var languageAnchorYPx by remember { mutableIntStateOf(0) }
+    val languageAnchorYRef = remember { intArrayOf(0) }
     val currentLanguageTag = remember(showLanguageDialog) { AppLanguageManager.getSavedLanguageTag(context) }
 
     fun updateSettings(updated: AppSettings) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         updated.save(context)
         settings = updated
+    }
+
+    var pendingEnableNotifications by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var foundUpdate by remember { mutableStateOf<com.dipesht16.riftwalls.data.repository.AppUpdateInfo?>(null) }
+    var updateDialogError by remember { mutableStateOf<String?>(null) }
+    val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val shouldEnable = pendingEnableNotifications
+        pendingEnableNotifications = false
+        if (granted && shouldEnable) {
+            updateSettings(settings.copy(updateNotificationsEnabled = true))
+            com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.schedulePeriodicCheck(context)
+            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.settings_update_notifications_enabled)) }
+        } else if (!granted) {
+            if (shouldEnable) {
+                updateSettings(settings.copy(updateNotificationsEnabled = false))
+            }
+            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.settings_notification_permission_denied)) }
+        }
     }
 
     fun openUrl(url: String) {
@@ -225,287 +253,380 @@ fun SettingsScreen(
             }
         ) { _ ->
             Box(modifier = Modifier.fillMaxSize()) {
-                // Capture background + scrolling settings cards so the floating back button & dialogs refract them live
+                // Static mesh backdrop for floating header & overlays (never re-recorded on scroll)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .layerBackdrop(backdrop)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .layerBackdrop(bgBackdrop)
-                    ) {
-                        AuroraMeshBackground()
-                    }
+                    AuroraMeshBackground()
+                }
 
-                    CompositionLocalProvider(LocalAppBackdrop provides bgBackdrop) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState)
+                // Scrolling Settings list uses lightweight frosted cards (zero per-card RenderEffect blur on scroll)
+                CompositionLocalProvider(LocalAppBackdrop provides null) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        Spacer(modifier = Modifier.statusBarsPadding())
-                        Spacer(modifier = Modifier.height(64.dp))
+                        item(key = "top_spacer") {
+                            Spacer(modifier = Modifier.statusBarsPadding())
+                            Spacer(modifier = Modifier.height(64.dp))
+                        }
+
                         if (!isBatteryUnrestricted) {
-                            BatteryWarningBanner(
-                                onAllowClick = {
-                                    BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
-                                }
-                            )
+                            item(key = "battery_warning") {
+                                BatteryWarningBanner(
+                                    onAllowClick = {
+                                        BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                                    }
+                                )
+                            }
                         }
 
-                        SectionTitle(stringResource(R.string.settings_section_appearance))
-                        SettingsGroupCard {
-                            ThemeSegmentedRow(
-                                selectedThemeId = settings.appTheme,
-                                onSelectTheme = { newThemeId ->
-                                    updateSettings(settings.copy(appTheme = newThemeId))
-                                    onThemeChanged(newThemeId)
+                        item(key = "appearance") {
+                            SectionTitle(stringResource(R.string.settings_section_appearance))
+                            SettingsGroupCard {
+                                ThemeSegmentedRow(
+                                    selectedThemeId = settings.appTheme,
+                                    onSelectTheme = { newThemeId ->
+                                        updateSettings(settings.copy(appTheme = newThemeId))
+                                        onThemeChanged(newThemeId)
+                                    }
+                                )
+                                SettingsDivider()
+                                val systemLangLabel = stringResource(R.string.lang_system)
+                                Box(
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        languageAnchorYRef[0] = coords.positionInRoot().y.roundToInt()
+                                    }
+                                ) {
+                                    SettingsActionRow(
+                                        icon = Icons.Rounded.Language,
+                                        title = stringResource(R.string.settings_app_language),
+                                        subtitle = AppLanguageManager.getDisplayName(currentLanguageTag, systemLangLabel),
+                                        showChevron = true,
+                                        onClick = { showLanguageDialog = true }
+                                    )
                                 }
-                            )
-                            SettingsDivider()
-                            val systemLangLabel = stringResource(R.string.lang_system)
-                            Box(
-                                modifier = Modifier.onGloballyPositioned { coords ->
-                                    languageAnchorYPx = coords.positionInRoot().y.roundToInt()
-                                }
-                            ) {
+                            }
+                        }
+
+                        item(key = "home_lock") {
+                            SectionTitle(stringResource(R.string.settings_section_home_lock))
+                            SettingsGroupCard {
+                                SeparateHomeWallpaperRow(
+                                    onMessage = { msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                )
+                                SettingsDivider()
                                 SettingsActionRow(
-                                    icon = Icons.Rounded.Language,
-                                    title = stringResource(R.string.settings_app_language),
-                                    subtitle = AppLanguageManager.getDisplayName(currentLanguageTag, systemLangLabel),
+                                    icon = Icons.Rounded.Schedule,
+                                    title = stringResource(R.string.settings_hide_clock_title),
+                                    subtitle = stringResource(R.string.settings_hide_clock_sub),
                                     showChevron = true,
-                                    onClick = { showLanguageDialog = true }
+                                    onClick = onOpenClockHideGuide
                                 )
                             }
                         }
 
-                        SectionTitle(stringResource(R.string.settings_section_home_lock))
-                        SettingsGroupCard {
-                            SeparateHomeWallpaperRow(
-                                onMessage = { msg ->
-                                    scope.launch { snackbarHostState.showSnackbar(msg) }
-                                }
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                icon = Icons.Rounded.Schedule,
-                                title = stringResource(R.string.settings_hide_clock_title),
-                                subtitle = stringResource(R.string.settings_hide_clock_sub),
-                                showChevron = true,
-                                onClick = onOpenClockHideGuide
-                            )
-                        }
-
-                        SectionTitle(stringResource(R.string.settings_section_performance))
-                        val isBatterySaver = settings.qualityPreset == "battery_saver"
-                        SettingsGroupCard {
-                            QualityPresetOptions(
-                                selected = settings.qualityPreset,
-                                onSelect = { updateSettings(settings.copy(qualityPreset = it)) }
-                            )
-                            SettingsDivider()
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.Schedule,
-                                title = stringResource(R.string.settings_update_minute),
-                                subtitle = if (isBatterySaver) {
-                                    stringResource(R.string.settings_controlled_saver)
-                                } else {
-                                    stringResource(R.string.settings_update_minute_sub)
-                                },
-                                checked = settings.updateEveryMinute && !isBatterySaver,
-                                enabled = !isBatterySaver,
-                                onCheckedChange = {
-                                    updateSettings(settings.copy(updateEveryMinute = it))
-                                }
-                            )
-                            SettingsDivider()
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.BlurOn,
-                                title = stringResource(R.string.settings_dynamic_blur),
-                                subtitle = if (!settings.reduceDynamicBlur) {
-                                    stringResource(R.string.settings_dynamic_blur_on)
-                                } else {
-                                    stringResource(R.string.settings_dynamic_blur_off)
-                                },
-                                checked = !settings.reduceDynamicBlur,
-                                onCheckedChange = { enabled ->
-                                    updateSettings(settings.copy(reduceDynamicBlur = !enabled))
-                                }
-                            )
-                        }
-
-                        SectionTitle(stringResource(R.string.settings_section_display))
-                        val supportsLens = remember { AppSettings.supportsOpticalLens() }
-                        SettingsGroupCard {
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.GridOn,
-                                title = stringResource(R.string.settings_show_grid),
-                                subtitle = stringResource(R.string.settings_show_grid_sub),
-                                checked = settings.showGrid,
-                                onCheckedChange = { updateSettings(settings.copy(showGrid = it)) }
-                            )
-                            SettingsDivider()
-                            SettingsSwitchRow(
-                                icon = Icons.Rounded.AutoAwesome,
-                                title = stringResource(R.string.settings_lens_effect),
-                                subtitle = if (supportsLens) {
-                                    stringResource(R.string.settings_lens_on)
-                                } else {
-                                    stringResource(R.string.settings_lens_off)
-                                },
-                                checked = settings.liquidGlassLens && supportsLens,
-                                enabled = supportsLens,
-                                onCheckedChange = { updateSettings(settings.copy(liquidGlassLens = it)) }
-                            )
-                        }
-
-                        SectionTitle(stringResource(R.string.settings_section_storage))
-                        SettingsGroupCard {
-                            SettingsActionRow(
-                                icon = Icons.Rounded.DeleteSweep,
-                                title = stringResource(R.string.settings_clear_cache),
-                                subtitle = stringResource(R.string.settings_clear_cache_sub, formatBytes(cacheSizeBytes)),
-                                onClick = { showClearCacheDialog = true }
-                            )
-                        }
-
-                        SectionTitle(stringResource(R.string.settings_section_about))
-                        SettingsGroupCard {
-                            SettingsActionRow(
-                                icon = Icons.Rounded.StarOutline,
-                                title = stringResource(R.string.settings_star_github),
-                                subtitle = stringResource(R.string.settings_star_github_sub),
-                                showChevron = true,
-                                onClick = { openUrl("https://github.com/dipesht16/Rift") }
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                icon = Icons.Rounded.Forum,
-                                title = stringResource(R.string.settings_community),
-                                subtitle = stringResource(R.string.settings_community_sub),
-                                showChevron = true,
-                                onClick = { openUrl("https://github.com/dipesht16/Rift/discussions") }
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                icon = Icons.Rounded.Feedback,
-                                title = stringResource(R.string.settings_report_bug),
-                                subtitle = stringResource(R.string.settings_report_bug_sub),
-                                showChevron = true,
-                                onClick = {
-                                    val device = "${Build.MANUFACTURER} ${Build.MODEL}"
-                                    val androidVer = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
-                                    val appVer = BuildConfig.VERSION_NAME
-                                    val body = Uri.encode("Device: $device\nOS: $androidVer\nApp: Rift v$appVer\n\nDescribe the issue or suggestion:\n")
-                                    openUrl("https://github.com/dipesht16/Rift/issues/new?body=$body")
-                                }
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                icon = Icons.Rounded.PrivacyTip,
-                                title = stringResource(R.string.settings_privacy),
-                                subtitle = stringResource(R.string.settings_privacy_sub),
-                                showChevron = true,
-                                onClick = { showPrivacyDialog = true }
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                icon = Icons.Rounded.Description,
-                                title = stringResource(R.string.settings_licenses),
-                                subtitle = stringResource(R.string.settings_licenses_sub),
-                                showChevron = true,
-                                onClick = { showLicensesDialog = true }
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                icon = Icons.Rounded.StarOutline,
-                                title = "Star on GitHub",
-                                subtitle = "Support Rift Walls with a star",
-                                showChevron = true,
-                                onClick = { openUrl("https://github.com/dipesht16/Rift") }
-                            )
-                            SettingsDivider()
-                            SettingsInfoRow(
-                                icon = Icons.Rounded.Info,
-                                label = stringResource(R.string.settings_version),
-                                value = BuildConfig.VERSION_NAME
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(24.dp))
-
-                        SettingsGroupCard {
-                            SettingsActionRow(
-                                icon = Icons.Rounded.RestartAlt,
-                                title = stringResource(R.string.settings_reset_all),
-                                subtitle = stringResource(R.string.settings_reset_all_sub),
-                                isDestructive = true,
-                                onClick = { showResetDialog = true }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        val emailCopiedMsg = stringResource(R.string.settings_email_copied)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Favorite,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFF4D6D),
-                                    modifier = Modifier.size(14.dp)
+                        item(key = "performance") {
+                            SectionTitle(stringResource(R.string.settings_section_performance))
+                            val isBatterySaver = settings.qualityPreset == "battery_saver"
+                            SettingsGroupCard {
+                                QualityPresetOptions(
+                                    selected = settings.qualityPreset,
+                                    onSelect = { updateSettings(settings.copy(qualityPreset = it)) }
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.settings_made_by),
-                                    color = AppColors.TextSecondary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
+                                SettingsDivider()
+                                SettingsSwitchRow(
+                                    icon = Icons.Rounded.Schedule,
+                                    title = stringResource(R.string.settings_update_minute),
+                                    subtitle = if (isBatterySaver) {
+                                        stringResource(R.string.settings_controlled_saver)
+                                    } else {
+                                        stringResource(R.string.settings_update_minute_sub)
+                                    },
+                                    checked = settings.updateEveryMinute && !isBatterySaver,
+                                    enabled = !isBatterySaver,
+                                    onCheckedChange = {
+                                        updateSettings(settings.copy(updateEveryMinute = it))
+                                    }
+                                )
+                                SettingsDivider()
+                                SettingsSwitchRow(
+                                    icon = Icons.Rounded.BlurOn,
+                                    title = stringResource(R.string.settings_dynamic_blur),
+                                    subtitle = if (!settings.reduceDynamicBlur) {
+                                        stringResource(R.string.settings_dynamic_blur_on)
+                                    } else {
+                                        stringResource(R.string.settings_dynamic_blur_off)
+                                    },
+                                    checked = !settings.reduceDynamicBlur,
+                                    onCheckedChange = { enabled ->
+                                        updateSettings(settings.copy(reduceDynamicBlur = !enabled))
+                                    }
                                 )
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "${stringResource(R.string.settings_email)}: fesity6515@gmail.com",
-                                    color = AppColors.AccentGold,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            try {
-                                                val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                                                    data = Uri.parse("mailto:fesity6515@gmail.com")
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
-                                                context.startActivity(mailIntent)
-                                            } catch (_: Exception) {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                cm?.setPrimaryClip(ClipData.newPlainText("Email", "fesity6515@gmail.com"))
-                                                scope.launch { snackbarHostState.showSnackbar(emailCopiedMsg) }
+                        }
+
+                        item(key = "display") {
+                            SectionTitle(stringResource(R.string.settings_section_display))
+                            val supportsLens = remember { AppSettings.supportsOpticalLens() }
+                            SettingsGroupCard {
+                                SettingsSwitchRow(
+                                    icon = Icons.Rounded.GridOn,
+                                    title = stringResource(R.string.settings_show_grid),
+                                    subtitle = stringResource(R.string.settings_show_grid_sub),
+                                    checked = settings.showGrid,
+                                    onCheckedChange = { updateSettings(settings.copy(showGrid = it)) }
+                                )
+                                SettingsDivider()
+                                SettingsSwitchRow(
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    title = stringResource(R.string.settings_lens_effect),
+                                    subtitle = if (supportsLens) {
+                                        stringResource(R.string.settings_lens_on)
+                                    } else {
+                                        stringResource(R.string.settings_lens_off)
+                                    },
+                                    checked = settings.liquidGlassLens && supportsLens,
+                                    enabled = supportsLens,
+                                    onCheckedChange = { updateSettings(settings.copy(liquidGlassLens = it)) }
+                                )
+                            }
+                        }
+
+                        item(key = "storage") {
+                            SectionTitle(stringResource(R.string.settings_section_storage))
+                            SettingsGroupCard {
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.DeleteSweep,
+                                    title = stringResource(R.string.settings_clear_cache),
+                                    subtitle = stringResource(R.string.settings_clear_cache_sub, formatBytes(cacheSizeBytes)),
+                                    onClick = { showClearCacheDialog = true }
+                                )
+                                if (depthModelSizeBytes > 0L) {
+                                    SettingsDivider()
+                                    SettingsActionRow(
+                                        icon = Icons.Rounded.AutoAwesome,
+                                        title = "Remove 3D Depth AI Model",
+                                        subtitle = "${formatBytes(depthModelSizeBytes)} • Re-downloads automatically when needed",
+                                        onClick = {
+                                            scope.launch {
+                                                DepthModelManager.deleteDownloadedModel(context)
+                                                depthModelSizeBytes = 0L
+                                                snackbarHostState.showSnackbar("3D Depth AI model removed")
                                             }
                                         }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "updates") {
+                            SectionTitle(stringResource(R.string.settings_section_updates))
+                            SettingsGroupCard {
+                                SettingsSwitchRow(
+                                    icon = Icons.Rounded.NotificationsActive,
+                                    title = stringResource(R.string.settings_update_notifications),
+                                    subtitle = stringResource(R.string.settings_update_notifications_sub),
+                                    checked = settings.updateNotificationsEnabled,
+                                    onCheckedChange = { enabled ->
+                                        if (enabled) {
+                                            if (com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.hasNotificationPermission(context)) {
+                                                updateSettings(settings.copy(updateNotificationsEnabled = true))
+                                                com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.schedulePeriodicCheck(context)
+                                                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.settings_update_notifications_enabled)) }
+                                            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                pendingEnableNotifications = true
+                                                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                        } else {
+                                            updateSettings(settings.copy(updateNotificationsEnabled = false))
+                                            com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.cancelPeriodicCheck(context)
+                                            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.settings_update_notifications_paused)) }
+                                        }
+                                    }
+                                )
+                                SettingsDivider()
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.SystemUpdate,
+                                    title = if (isCheckingUpdate) {
+                                        stringResource(R.string.settings_checking_updates)
+                                    } else {
+                                        stringResource(R.string.settings_check_updates)
+                                    },
+                                    subtitle = stringResource(R.string.settings_check_updates_sub),
+                                    showChevron = true,
+                                    onClick = {
+                                        if (!isCheckingUpdate) {
+                                            isCheckingUpdate = true
+                                            scope.launch {
+                                                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.recordCheckedNow(context)
+                                                    com.dipesht16.riftwalls.data.repository.AppUpdater.checkForUpdateResult(context)
+                                                }
+                                                isCheckingUpdate = false
+                                                when (result) {
+                                                    is com.dipesht16.riftwalls.data.repository.UpdateCheckResult.Available -> {
+                                                        updateDialogError = null
+                                                        foundUpdate = result.info
+                                                        com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.markVersionNotified(
+                                                            context,
+                                                            result.info.versionCode
+                                                        )
+                                                    }
+                                                    is com.dipesht16.riftwalls.data.repository.UpdateCheckResult.UpToDate -> {
+                                                        snackbarHostState.showSnackbar(
+                                                            context.getString(
+                                                                R.string.settings_latest_version,
+                                                                com.dipesht16.riftwalls.BuildConfig.VERSION_NAME
+                                                            )
+                                                        )
+                                                    }
+                                                    is com.dipesht16.riftwalls.data.repository.UpdateCheckResult.Error -> {
+                                                        snackbarHostState.showSnackbar(
+                                                            context.getString(R.string.settings_check_updates_error)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        item(key = "about") {
+                            SectionTitle(stringResource(R.string.settings_section_about))
+                            SettingsGroupCard {
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.StarOutline,
+                                    title = stringResource(R.string.settings_star_github),
+                                    subtitle = stringResource(R.string.settings_star_github_sub),
+                                    showChevron = true,
+                                    onClick = { openUrl("https://github.com/dipesht16/Rift") }
+                                )
+                                SettingsDivider()
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.Forum,
+                                    title = stringResource(R.string.settings_community),
+                                    subtitle = stringResource(R.string.settings_community_sub),
+                                    showChevron = true,
+                                    onClick = { openUrl("https://github.com/dipesht16/Rift/discussions") }
+                                )
+                                SettingsDivider()
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.Feedback,
+                                    title = stringResource(R.string.settings_report_bug),
+                                    subtitle = stringResource(R.string.settings_report_bug_sub),
+                                    showChevron = true,
+                                    onClick = {
+                                        val device = "${Build.MANUFACTURER} ${Build.MODEL}"
+                                        val androidVer = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})"
+                                        val appVer = BuildConfig.VERSION_NAME
+                                        val body = Uri.encode("Device: $device\nOS: $androidVer\nApp: Rift v$appVer\n\nDescribe the issue or suggestion:\n")
+                                        openUrl("https://github.com/dipesht16/Rift/issues/new?body=$body")
+                                    }
+                                )
+                                SettingsDivider()
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.PrivacyTip,
+                                    title = stringResource(R.string.settings_privacy),
+                                    subtitle = stringResource(R.string.settings_privacy_sub),
+                                    showChevron = true,
+                                    onClick = { showPrivacyDialog = true }
+                                )
+                                SettingsDivider()
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.Description,
+                                    title = stringResource(R.string.settings_licenses),
+                                    subtitle = stringResource(R.string.settings_licenses_sub),
+                                    showChevron = true,
+                                    onClick = { showLicensesDialog = true }
+                                )
+                                SettingsDivider()
+                                SettingsInfoRow(
+                                    icon = Icons.Rounded.Info,
+                                    label = stringResource(R.string.settings_version),
+                                    value = BuildConfig.VERSION_NAME
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-                        Spacer(modifier = Modifier.height(24.dp))
-                    }
+                        item(key = "reset") {
+                            Spacer(modifier = Modifier.height(24.dp))
+                            SettingsGroupCard {
+                                SettingsActionRow(
+                                    icon = Icons.Rounded.RestartAlt,
+                                    title = stringResource(R.string.settings_reset_all),
+                                    subtitle = stringResource(R.string.settings_reset_all_sub),
+                                    isDestructive = true,
+                                    onClick = { showResetDialog = true }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(20.dp))
+                        }
+
+                        item(key = "footer") {
+                            val emailCopiedMsg = stringResource(R.string.settings_email_copied)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Favorite,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFF4D6D),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.settings_made_by),
+                                        color = AppColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "${stringResource(R.string.settings_email)}: fesity6515@gmail.com",
+                                        color = AppColors.AccentGold,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                try {
+                                                    val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
+                                                        data = Uri.parse("mailto:fesity6515@gmail.com")
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    }
+                                                    context.startActivity(mailIntent)
+                                                } catch (_: Exception) {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("Email", "fesity6515@gmail.com"))
+                                                    scope.launch { snackbarHostState.showSnackbar(emailCopiedMsg) }
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+                            Spacer(modifier = Modifier.height(24.dp))
+                        }
                     }
                 }
 
@@ -552,7 +673,7 @@ fun SettingsScreen(
         }
         val density = LocalDensity.current
         val minTopPx = with(density) { 84.dp.roundToPx() }
-        val menuTopOffsetPx = languageAnchorYPx.coerceAtLeast(minTopPx)
+        val menuTopOffsetPx = languageAnchorYRef[0].coerceAtLeast(minTopPx)
 
         Box(modifier = Modifier.fillMaxSize()) {
             // Subtle dim scrim — tapping outside collapses the menu with reverse spring
@@ -640,6 +761,29 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    foundUpdate?.let { info ->
+        com.dipesht16.riftwalls.ui.components.AppUpdateDialog(
+            info = info,
+            errorMessage = updateDialogError,
+            onInstallClick = {
+                updateDialogError = null
+                try {
+                    com.dipesht16.riftwalls.data.repository.AppUpdater.openUpdateInBrowser(context, info)
+                    if (!info.forceUpdate) {
+                        foundUpdate = null
+                    }
+                } catch (e: Exception) {
+                    updateDialogError = e.message ?: "Unable to open browser."
+                }
+            },
+            onDismiss = {
+                if (!info.forceUpdate) {
+                    foundUpdate = null
+                }
+            }
+        )
     }
 
     if (showClearCacheDialog) {
