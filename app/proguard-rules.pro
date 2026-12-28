@@ -13,3 +13,19 @@
 -keepnames class * implements com.google.firebase.components.ComponentRegistrar
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.firebase.components.**
+
+# Keep WorkManager & Room generated Database_Impl classes instantiated via reflection
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keepclassmembers class * extends androidx.room.RoomDatabase {
+    public <init>();
+}
+-keep class com.dipesht16.riftwalls.data.service.UpdateCheckWorker { *; }
+
+# Keep ONNX Runtime JNI classes & methods
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
