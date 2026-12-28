@@ -14,6 +14,8 @@ data class WallpaperProject(
     val isActive: Boolean = false,
     val originalImagePath: String? = null,
     val foregroundImagePath: String? = null,
+    val inpaintedBackgroundPath: String? = null,
+    val depthMapPath: String? = null,
     val configJson: String = "{}",
     val originalConfigJson: String? = null
 ) {

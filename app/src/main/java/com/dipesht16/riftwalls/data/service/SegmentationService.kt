@@ -133,8 +133,8 @@ object SegmentationService {
                 mlBitmap.recycle()
                 mlBitmap = null
 
-                // Separable box blur (radius = 2) removes ML Kit blockiness
-                val smoothed = separableBoxBlur(rawConf, mlW, mlH, radius = 2)
+                // Separable box blur (radius = 3) softens ML Kit blockiness for cleaner hair/edge occlusion
+                val smoothed = separableBoxBlur(rawConf, mlW, mlH, radius = 3)
 
                 // 2. Decode output bitmap (capped at 2160px to keep memory bounded)
                 sourceBitmap = decodeCappedBitmap(imagePath, MAX_OUTPUT_DIMENSION) ?: return@withContext null
@@ -147,9 +147,9 @@ object SegmentationService {
                 sourceBitmap.recycle()
                 sourceBitmap = null
 
-                // 3. Bilinear upsample + smoothstep ramp for crisp, anti-aliased edges
-                val low = 0.35f
-                val high = 0.65f
+                // 3. Bilinear upsample + smoothstep ramp for crisp, feathered edges
+                val low = 0.32f
+                val high = 0.68f
                 val invRange = 1f / (high - low)
                 val xRatio = if (outW > 1) (mlW - 1).toFloat() / (outW - 1) else 0f
                 val yRatio = if (outH > 1) (mlH - 1).toFloat() / (outH - 1) else 0f

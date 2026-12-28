@@ -74,6 +74,8 @@ class ProjectRepository(private val context: Context) {
         val now = System.currentTimeMillis()
         val newOriginal = copyFile(project.originalImagePath, "original")
         val newForeground = copyFile(project.foregroundImagePath, "foreground")
+        val newInpainted = copyFile(project.inpaintedBackgroundPath, "inpainted")
+        val newDepthMap = copyFile(project.depthMapPath, "depth")
         val newThumb = copyFile(project.thumbnailPath, "thumb")
 
         val copy = project.copy(
@@ -84,7 +86,9 @@ class ProjectRepository(private val context: Context) {
             isActive = false,
             thumbnailPath = newThumb,
             originalImagePath = newOriginal,
-            foregroundImagePath = newForeground
+            foregroundImagePath = newForeground,
+            inpaintedBackgroundPath = newInpainted,
+            depthMapPath = newDepthMap
         )
         saveProject(copy)
     }
@@ -98,15 +102,21 @@ class ProjectRepository(private val context: Context) {
         originalPath: String?,
         foregroundPath: String?,
         config: WallpaperConfig,
+        inpaintedPath: String? = null,
+        depthMapPath: String? = null,
         setAsActive: Boolean = true
     ): WallpaperProject = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val copiedOriginal = copyFile(originalPath, "original") ?: originalPath
         val copiedForeground = copyFile(foregroundPath, "foreground") ?: foregroundPath
+        val copiedInpainted = copyFile(inpaintedPath, "inpainted") ?: inpaintedPath
+        val copiedDepthMap = copyFile(depthMapPath, "depth") ?: depthMapPath
         val localData = WallpaperData(
             originalImagePath = copiedOriginal,
             sourceImagePath = copiedOriginal,
-            foregroundImagePath = copiedForeground
+            foregroundImagePath = copiedForeground,
+            inpaintedBackgroundPath = copiedInpainted,
+            depthMapPath = copiedDepthMap
         )
         val thumbPath = renderProjectThumbnail(context, localData, config)?.let { bmp ->
             val path = FileManager.saveThumbnail(context, bmp)
@@ -123,6 +133,8 @@ class ProjectRepository(private val context: Context) {
             isActive = setAsActive,
             originalImagePath = copiedOriginal,
             foregroundImagePath = copiedForeground,
+            inpaintedBackgroundPath = copiedInpainted,
+            depthMapPath = copiedDepthMap,
             configJson = encodedConfig,
             originalConfigJson = encodedConfig
         )
@@ -145,6 +157,8 @@ class ProjectRepository(private val context: Context) {
             if (old.thumbnailPath != thumbPath) FileManager.deleteImage(old.thumbnailPath)
             if (old.originalImagePath != copiedOriginal) FileManager.deleteImage(old.originalImagePath)
             if (old.foregroundImagePath != copiedForeground) FileManager.deleteImage(old.foregroundImagePath)
+            if (old.inpaintedBackgroundPath != copiedInpainted) FileManager.deleteImage(old.inpaintedBackgroundPath)
+            if (old.depthMapPath != copiedDepthMap) FileManager.deleteImage(old.depthMapPath)
         }
         project
     }
@@ -164,6 +178,8 @@ class ProjectRepository(private val context: Context) {
                 FileManager.deleteImage(project.thumbnailPath)
                 FileManager.deleteImage(project.originalImagePath)
                 FileManager.deleteImage(project.foregroundImagePath)
+                FileManager.deleteImage(project.inpaintedBackgroundPath)
+                FileManager.deleteImage(project.depthMapPath)
             }
         }
     }

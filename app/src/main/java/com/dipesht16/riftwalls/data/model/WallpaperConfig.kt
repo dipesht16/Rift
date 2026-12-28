@@ -83,6 +83,8 @@ data class WallpaperConfig(
     // File paths (populated when saved to Live Wallpaper prefs)
     val backgroundPath: String? = null,
     val foregroundPath: String? = null,
+    val inpaintedBackgroundPath: String? = null,
+    val depthMapPath: String? = null,
     val homeBackgroundPath: String? = null,
 
     // Date Widget
@@ -111,6 +113,8 @@ data class WallpaperConfig(
     val parallaxEnabled: Boolean = false,
     val gyroParallaxEnabled: Boolean = false,
     val parallaxStrength: Float = 0.5f,
+    val depthOfFieldStrength: Float = 0f,
+    val depthLightingEnabled: Boolean = false,
 
     // Screen Wake-Up Animations (Phase 2)
     val wakeClockStyle: String = "off", // "off" | "stretch" | "pop" | "rise" | "tilt" | "breathe"
@@ -170,11 +174,19 @@ data class WallpaperConfig(
     fun saveToSharedPreferences(
         context: Context,
         backgroundImagePath: String? = backgroundPath,
-        foregroundImagePath: String? = foregroundPath
+        foregroundImagePath: String? = foregroundPath,
+        inpaintedImagePath: String? = inpaintedBackgroundPath,
+        depthMapImagePath: String? = depthMapPath
     ) {
         val deCtx = deviceProtectedContext(context)
         val persistedBg = persistActiveFile(deCtx, backgroundImagePath, "bg_active.png") ?: backgroundImagePath
         val persistedFg = persistActiveFile(deCtx, foregroundImagePath, "fg_active.png") ?: foregroundImagePath
+        val persistedInpaintedBg = if (!inpaintedImagePath.isNullOrBlank()) {
+            persistActiveFile(deCtx, inpaintedImagePath, "bg_inpainted_active.jpg") ?: inpaintedImagePath
+        } else null
+        val persistedDepthMap = if (!depthMapImagePath.isNullOrBlank()) {
+            persistActiveFile(deCtx, depthMapImagePath, "depth_map_active.png") ?: depthMapImagePath
+        } else null
         val persistedHomeBg = if (!homeBackgroundPath.isNullOrBlank()) {
             persistActiveFile(deCtx, homeBackgroundPath, "home_bg_active.png") ?: homeBackgroundPath
         } else null
@@ -183,6 +195,8 @@ data class WallpaperConfig(
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
             backgroundImagePath = persistedBg,
             foregroundImagePath = persistedFg,
+            persistedInpaintedBg = persistedInpaintedBg,
+            persistedDepthMap = persistedDepthMap,
             persistedHomeBg = persistedHomeBg
         )
         if (deCtx !== context) {
@@ -190,6 +204,8 @@ data class WallpaperConfig(
                 deCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
                 backgroundImagePath = persistedBg,
                 foregroundImagePath = persistedFg,
+                persistedInpaintedBg = persistedInpaintedBg,
+                persistedDepthMap = persistedDepthMap,
                 persistedHomeBg = persistedHomeBg
             )
         }
@@ -199,6 +215,8 @@ data class WallpaperConfig(
         prefs: android.content.SharedPreferences,
         backgroundImagePath: String?,
         foregroundImagePath: String?,
+        persistedInpaintedBg: String?,
+        persistedDepthMap: String?,
         persistedHomeBg: String?
     ) {
         prefs.edit().apply {
@@ -229,6 +247,8 @@ data class WallpaperConfig(
             putBoolean("parallaxEnabled", parallaxEnabled)
             putBoolean("gyroParallaxEnabled", gyroParallaxEnabled)
             putFloat("parallaxStrength", parallaxStrength)
+            putFloat("depthOfFieldStrength", depthOfFieldStrength)
+            putBoolean("depthLightingEnabled", depthLightingEnabled)
             putString("wakeClockStyle", wakeClockStyle)
             putString("wakeWallpaperMotion", wakeWallpaperMotion)
             putBoolean("homeMorphEnabled", homeMorphEnabled)
@@ -295,6 +315,16 @@ data class WallpaperConfig(
 
             putString("backgroundPath", backgroundImagePath)
             putString("foregroundPath", foregroundImagePath)
+            if (!persistedInpaintedBg.isNullOrBlank()) {
+                putString("inpaintedBackgroundPath", persistedInpaintedBg)
+            } else {
+                remove("inpaintedBackgroundPath")
+            }
+            if (!persistedDepthMap.isNullOrBlank()) {
+                putString("depthMapPath", persistedDepthMap)
+            } else {
+                remove("depthMapPath")
+            }
             if (!persistedHomeBg.isNullOrBlank()) {
                 putString("homeBackgroundPath", persistedHomeBg)
             }
@@ -471,6 +501,8 @@ data class WallpaperConfig(
                 leftSkew = prefs.getFloat("leftSkew", 0.0f),
                 backgroundPath = prefs.getString("backgroundPath", null),
                 foregroundPath = prefs.getString("foregroundPath", null),
+                inpaintedBackgroundPath = prefs.getString("inpaintedBackgroundPath", null),
+                depthMapPath = prefs.getString("depthMapPath", null),
                 homeBackgroundPath = prefs.getString("homeBackgroundPath", null),
                 showDate = prefs.getBoolean("showDate", false),
                 dateFontSize = prefs.getFloat("dateFontSize", 0.034f),
@@ -495,6 +527,8 @@ data class WallpaperConfig(
                 parallaxEnabled = prefs.getBoolean("parallaxEnabled", false),
                 gyroParallaxEnabled = prefs.getBoolean("gyroParallaxEnabled", false),
                 parallaxStrength = prefs.getFloat("parallaxStrength", 0.5f),
+                depthOfFieldStrength = prefs.getFloat("depthOfFieldStrength", 0f),
+                depthLightingEnabled = prefs.getBoolean("depthLightingEnabled", false),
                 wakeClockStyle = prefs.getString("wakeClockStyle", "off") ?: "off",
                 wakeWallpaperMotion = prefs.getString("wakeWallpaperMotion", "off") ?: "off",
                 homeMorphEnabled = prefs.getBoolean("homeMorphEnabled", false),

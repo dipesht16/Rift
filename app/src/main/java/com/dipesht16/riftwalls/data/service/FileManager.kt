@@ -368,6 +368,26 @@ object FileManager {
             destFile.absolutePath
         }
 
+    suspend fun saveInpaintedBackgroundBitmap(context: Context, bitmap: Bitmap): String =
+        withContext(Dispatchers.IO) {
+            val wallpapersDir = getAppDirectory(context)
+            val destFile = File(wallpapersDir, "bg_inpainted_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(destFile).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 94, out)
+            }
+            destFile.absolutePath
+        }
+
+    suspend fun saveDepthMapBitmap(context: Context, bitmap: Bitmap): String =
+        withContext(Dispatchers.IO) {
+            val wallpapersDir = getAppDirectory(context)
+            val destFile = File(wallpapersDir, "depth_map_${System.currentTimeMillis()}.png")
+            FileOutputStream(destFile).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+            destFile.absolutePath
+        }
+
     suspend fun saveForegroundBytes(context: Context, bytes: ByteArray, suffix: String = "refined"): String =
         withContext(Dispatchers.IO) {
             val wallpapersDir = getAppDirectory(context)
