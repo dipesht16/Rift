@@ -1,22 +1,22 @@
 {
-  "versionCode": 11,
-  "versionName": "2.1.8",
-  "apkUrl": "https://github.com/dipesht16/Rift/releases/download/v2.1.8/Rift-v2.1.8-universal.apk",
-  "sha256": "0f390cfec30b99b6d7983a75cc777dd15c1b378a8de7d1bf6524196043c83e0e",
+  "versionCode": 12,
+  "versionName": "2.1.9",
+  "apkUrl": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-universal.apk",
+  "sha256": "42f9bff688e2398d25f1f7f44dae7f2a371f46422b66399d06f515008e012514",
   "apks": {
     "arm64-v8a": {
-      "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.8/Rift-v2.1.8-arm64-v8a.apk",
-      "sha256": "c919d2f2717b9682139a650ab5234f01f1255971d1af55d33961e35628da735c"
+      "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-arm64-v8a.apk",
+      "sha256": "3aaa970331ead22012e7e80fc2e863b7ff605620b99665fe004231fa6835c3cd"
     },
     "armeabi-v7a": {
-      "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.8/Rift-v2.1.8-armeabi-v7a.apk",
-      "sha256": "9983e0288a3b523431a6b4314e67a585b81b5c1250e9102b6ae88a89ea8e7e3e"
+      "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-armeabi-v7a.apk",
+      "sha256": "ddcccb94593572b47153b0e118612c22f9f7973bd130f85eeaee169f4257b372"
     },
     "x86_64": {
-      "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.8/Rift-v2.1.8-x86_64.apk",
-      "sha256": "7a57c9f7e5f02801bb3a68f599c88f47ced4902b7471e8bd4f1a210bf9d5979c"
+      "url": "https://github.com/dipesht16/Rift/releases/download/v2.1.9/Rift-v2.1.9-x86_64.apk",
+      "sha256": "2b4fa82ef11ed60a5fd16889aca0e4e74f2a437f9ad85f520b90eb23dd005bf5"
     }
   },
-  "changelog": "Rift Walls v2.1.8\n• Infinite Coverflow Collection with category filter pills\n• Custom Font Import (.ttf / .otf / .ttc) in categorized Font Bottom Sheet\n• All-in-One Color Picker Sheet with automatic image swatches & recent colors\n• 3D Parallax & Gyro preview in Explore on High-performance devices\n• Visual clock centering fix, wake-up/unlock debounce, and directBootAware persistence\n• Simplified Studio UI, pull-to-refresh feedback, OS/ADB clock guides, and 5-locale translations",
+  "changelog": "Full Changelog: https://github.com/dipesht16/Rift/compare/v2.1.8...v2.1.9",
   "forceUpdate": false
 }
