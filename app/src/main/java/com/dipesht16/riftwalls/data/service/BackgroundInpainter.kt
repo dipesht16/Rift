@@ -59,7 +59,7 @@ object BackgroundInpainter {
             var maskedCount = 0
             for (i in 0 until totalSmall) {
                 val a = (smallFgPx[i] ushr 24) and 0xFF
-                if (a > 40) {
+                if (a > 128) {
                     rawMask[i] = true
                     maskedCount++
                 }
@@ -68,8 +68,8 @@ object BackgroundInpainter {
                 return@withContext null
             }
 
-            // Dilate mask by 2px on the 220px grid (~8-12px at full res) to cover boundary fringes
-            val dilatedMask = dilateMask(rawMask, wW, wH, radius = 2)
+            // Dilate mask by 1px for sampling clean background boundary pixels (never used for blending)
+            val dilatedMask = dilateMask(rawMask, wW, wH, radius = 1)
 
             val rBuf = FloatArray(totalSmall)
             val gBuf = FloatArray(totalSmall)
@@ -165,7 +165,7 @@ object BackgroundInpainter {
                 val g = gBuf[i].roundToInt().coerceIn(0, 255)
                 val b = bBuf[i].roundToInt().coerceIn(0, 255)
                 filledSmallPx[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                maskAlphaSmall[i] = if (dilatedMask[i]) 1f else 0f
+                maskAlphaSmall[i] = if (rawMask[i]) 1f else 0f
             }
 
             val filledSmallBmp = Bitmap.createBitmap(wW, wH, Bitmap.Config.ARGB_8888).apply {

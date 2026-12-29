@@ -451,6 +451,8 @@ fun WallpaperPreview(
             // Layer 1: Background Image or Placeholder
             val resolvedBgPath = if (
                 hasSubjectLayer &&
+                config.parallaxEnabled &&
+                allowCompactGyro &&
                 !data.inpaintedBackgroundPath.isNullOrBlank() &&
                 File(data.inpaintedBackgroundPath).exists()
             ) {

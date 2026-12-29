@@ -19,6 +19,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -147,6 +149,7 @@ fun ApplyWallpaperBottomSheet(
                     onClick = {}
                 )
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
             // Drag Handle
@@ -255,7 +258,7 @@ private fun OemLockScreenTipCard(
     val title = if (isXiaomi) "Xiaomi / MIUI / HyperOS Tip" else "Samsung One UI Lock Screen Tip"
     val tips = if (isXiaomi) {
         listOf(
-            "In the next system popup, tap “Set both” so the Lock Screen updates too.",
+            "In the next system popup, tap “Set both” — tapping “Lock screen” alone on MIUI/HyperOS often fails to apply.",
             "Turn off Wallpaper Carousel / Glance if the lock screen keeps reverting.",
             "Enable Autostart and set Battery Saver to No restrictions for Rift Walls."
         )

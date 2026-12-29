@@ -169,7 +169,10 @@ data class WallpaperConfig(
     val customTextAnimDelayMs: Int = 0,
 
     // Custom Stickers (user-imported PNG/WebP or cutout stickers cached on device)
-    val stickers: List<StickerItem> = emptyList()
+    val stickers: List<StickerItem> = emptyList(),
+
+    // Monotonic revision bumped on every saveToSharedPreferences so live wallpaper reloads atomically
+    val wallpaperRevision: Long = 0L
 ) {
     fun saveToSharedPreferences(
         context: Context,
@@ -315,6 +318,7 @@ data class WallpaperConfig(
 
             putString("backgroundPath", backgroundImagePath)
             putString("foregroundPath", foregroundImagePath)
+            putLong("wallpaperRevision", System.nanoTime())
             if (!persistedInpaintedBg.isNullOrBlank()) {
                 putString("inpaintedBackgroundPath", persistedInpaintedBg)
             } else {
@@ -424,7 +428,14 @@ data class WallpaperConfig(
         }
 
         private fun persistActiveFile(deCtx: Context, sourcePath: String?, fileName: String): String? {
-            if (sourcePath.isNullOrBlank()) return null
+            if (sourcePath.isNullOrBlank()) {
+                if (fileName != "home_bg_active.png") {
+                    try {
+                        File(File(deCtx.filesDir, "active_wallpaper"), fileName).delete()
+                    } catch (_: Exception) {}
+                }
+                return null
+            }
             val src = File(sourcePath)
             if (!src.exists()) return null
             return try {
@@ -578,7 +589,8 @@ data class WallpaperConfig(
                     if (!raw.isNullOrBlank()) stickerJson.decodeFromString<List<StickerItem>>(raw) else emptyList()
                 } catch (_: Exception) {
                     emptyList()
-                }
+                },
+                wallpaperRevision = prefs.getLong("wallpaperRevision", 0L)
             )
             if (deCtx !== context && prefs !== dePrefs && isUserUnlocked(context)) {
                 val deBg = dePrefs.getString("backgroundPath", null)

@@ -182,7 +182,7 @@
     <string name="apply_home_title">Home Screen</string>
     <string name="apply_home_sub">Live depth clock on Home Screen only</string>
     <string name="apply_lock_title">Lock Screen</string>
-    <string name="apply_lock_sub">Live depth clock on Lock Screen only • Set a separate Home image in Settings</string>
+    <string name="apply_lock_sub">Live depth clock on Lock Screen only • If system picker asks, choose Home &amp; Lock</string>
     <string name="apply_both_title">Home &amp; Lock Screen</string>
     <string name="apply_both_sub">Live depth clock on both screens</string>
 
