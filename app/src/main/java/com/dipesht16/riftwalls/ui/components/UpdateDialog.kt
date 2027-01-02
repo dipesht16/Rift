@@ -48,7 +48,7 @@ fun AppUpdateDialog(
 ) {
     val abiLabel = remember(info) { AppUpdater.selectedAbiLabel(info) }
     var isExpanded by remember(info.versionCode) { mutableStateOf(false) }
-    var canExpand by remember(info.versionCode) { mutableStateOf(false) }
+    var canExpand by remember(info.versionCode, info.changelog) { mutableStateOf(false) }
 
     val defaultNotes = stringResource(R.string.update_default_notes)
     val notes = remember(info.changelog, defaultNotes) {
@@ -155,8 +155,9 @@ fun AppUpdateDialog(
                         maxLines = if (isExpanded) Int.MAX_VALUE else 3,
                         overflow = TextOverflow.Ellipsis,
                         onTextLayout = { layoutResult ->
-                            if (!isExpanded && layoutResult.hasVisualOverflow) {
-                                canExpand = true
+                            if (!isExpanded) {
+                                val next = layoutResult.hasVisualOverflow
+                                if (canExpand != next) canExpand = next
                             }
                         }
                     )

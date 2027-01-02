@@ -37,8 +37,8 @@ object AppLanguageManager {
             try {
                 val lm = context.getSystemService(LocaleManager::class.java)
                 val locales = lm?.applicationLocales
-                if (locales != null && !locales.isEmpty) {
-                    return locales.toLanguageTags().substringBefore(',')
+                if (locales != null) {
+                    return if (locales.isEmpty) "" else locales.toLanguageTags().substringBefore(',')
                 }
             } catch (_: Exception) {
             }

@@ -44,8 +44,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -55,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,8 +65,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -91,7 +88,9 @@ import com.dipesht16.riftwalls.ui.components.liquidGlass
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private data class ClockHideGuide(
@@ -105,64 +104,74 @@ private data class ClockHideGuide(
 @Composable
 private fun rememberClockHideGuides(): List<ClockHideGuide> {
     val pkg = BuildConfig.APPLICATION_ID
-    val adbCmd = "adb shell pm grant $pkg android.permission.WRITE_SECURE_SETTINGS"
-    return listOf(
-        ClockHideGuide(
-            id = "oplus",
-            brandLabel = "Realme / OnePlus / Oppo",
-            summary = stringResource(R.string.guide_oplus_summary),
-            steps = listOf(
-                stringResource(R.string.guide_oplus_1),
-                stringResource(R.string.guide_oplus_2),
-                stringResource(R.string.guide_oplus_3)
+    val oplusSummary = stringResource(R.string.guide_oplus_summary)
+    val oplus1 = stringResource(R.string.guide_oplus_1)
+    val oplus2 = stringResource(R.string.guide_oplus_2)
+    val oplus3 = stringResource(R.string.guide_oplus_3)
+    val samsungSummary = stringResource(R.string.guide_samsung_summary)
+    val samsung1 = stringResource(R.string.guide_samsung_1)
+    val samsung2 = stringResource(R.string.guide_samsung_2)
+    val samsung3 = stringResource(R.string.guide_samsung_3)
+    val xiaomiSummary = stringResource(R.string.guide_xiaomi_summary)
+    val xiaomi1 = stringResource(R.string.guide_xiaomi_1)
+    val xiaomi2 = stringResource(R.string.guide_xiaomi_2)
+    val xiaomi3 = stringResource(R.string.guide_xiaomi_3)
+    val vivoSummary = stringResource(R.string.guide_vivo_summary)
+    val vivo1 = stringResource(R.string.guide_vivo_1)
+    val vivo2 = stringResource(R.string.guide_vivo_2)
+    val vivo3 = stringResource(R.string.guide_vivo_3)
+    val otherSummary = stringResource(R.string.guide_other_summary)
+    val other1 = stringResource(R.string.guide_other_1)
+    val other2 = stringResource(R.string.guide_other_2)
+    val other3 = stringResource(R.string.guide_other_3)
+
+    return androidx.compose.runtime.remember(
+        pkg,
+        oplusSummary, oplus1, oplus2, oplus3,
+        samsungSummary, samsung1, samsung2, samsung3,
+        xiaomiSummary, xiaomi1, xiaomi2, xiaomi3,
+        vivoSummary, vivo1, vivo2, vivo3,
+        otherSummary, other1, other2, other3
+    ) {
+        val adbCmd = "adb shell pm grant $pkg android.permission.WRITE_SECURE_SETTINGS"
+        listOf(
+            ClockHideGuide(
+                id = "oplus",
+                brandLabel = "Realme / OnePlus / Oppo",
+                summary = oplusSummary,
+                steps = listOf(oplus1, oplus2, oplus3),
+                adbCommand = adbCmd
             ),
-            adbCommand = adbCmd
-        ),
-        ClockHideGuide(
-            id = "samsung",
-            brandLabel = "Samsung (One UI)",
-            summary = stringResource(R.string.guide_samsung_summary),
-            steps = listOf(
-                stringResource(R.string.guide_samsung_1),
-                stringResource(R.string.guide_samsung_2),
-                stringResource(R.string.guide_samsung_3)
-            )
-        ),
-        ClockHideGuide(
-            id = "xiaomi",
-            brandLabel = "Xiaomi / Redmi / POCO",
-            summary = stringResource(R.string.guide_xiaomi_summary),
-            steps = listOf(
-                stringResource(R.string.guide_xiaomi_1),
-                stringResource(R.string.guide_xiaomi_2),
-                stringResource(R.string.guide_xiaomi_3)
-            )
-        ),
-        ClockHideGuide(
-            id = "vivo",
-            brandLabel = "Vivo / iQOO (Funtouch OS)",
-            summary = stringResource(R.string.guide_vivo_summary),
-            steps = listOf(
-                stringResource(R.string.guide_vivo_1),
-                stringResource(R.string.guide_vivo_2),
-                stringResource(R.string.guide_vivo_3)
-            )
-        ),
-        ClockHideGuide(
-            id = "other",
-            brandLabel = "Pixel / Motorola / Nothing / Other",
-            summary = stringResource(R.string.guide_other_summary),
-            steps = listOf(
-                stringResource(R.string.guide_other_1),
-                stringResource(R.string.guide_other_2),
-                stringResource(R.string.guide_other_3)
+            ClockHideGuide(
+                id = "samsung",
+                brandLabel = "Samsung (One UI)",
+                summary = samsungSummary,
+                steps = listOf(samsung1, samsung2, samsung3)
+            ),
+            ClockHideGuide(
+                id = "xiaomi",
+                brandLabel = "Xiaomi / Redmi / POCO",
+                summary = xiaomiSummary,
+                steps = listOf(xiaomi1, xiaomi2, xiaomi3)
+            ),
+            ClockHideGuide(
+                id = "vivo",
+                brandLabel = "Vivo / iQOO (Funtouch OS)",
+                summary = vivoSummary,
+                steps = listOf(vivo1, vivo2, vivo3)
+            ),
+            ClockHideGuide(
+                id = "other",
+                brandLabel = "Pixel / Motorola / Nothing / Other",
+                summary = otherSummary,
+                steps = listOf(other1, other2, other3)
             )
         )
-    )
+    }
 }
 
 private fun detectBrandGuideId(): String {
-    val maker = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+    val maker = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase(java.util.Locale.ROOT)
     return when {
         maker.contains("realme") || maker.contains("oneplus") || maker.contains("oppo") -> "oplus"
         maker.contains("samsung") -> "samsung"
@@ -178,8 +187,23 @@ fun SeparateHomeWallpaperRow(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var homePath by remember { mutableStateOf(WallpaperConfig.getHomeBackgroundPath(context)) }
-    val hasHomeImage = !homePath.isNullOrBlank() && File(homePath!!).exists()
+    var homePath by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        homePath = withContext(Dispatchers.IO) {
+            WallpaperConfig.getHomeBackgroundPath(context)
+        }
+    }
+    val homeState by androidx.compose.runtime.produceState<Pair<String?, Boolean>>(
+        initialValue = null to false,
+        key1 = homePath
+    ) {
+        val p = homePath
+        value = withContext(Dispatchers.IO) {
+            p to (!p.isNullOrBlank() && File(p).exists())
+        }
+    }
+    val validHomePath = homeState.first
+    val hasHomeImage = homeState.second && !validHomePath.isNullOrBlank()
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -194,7 +218,9 @@ fun SeparateHomeWallpaperRow(
                     maxWidth = metrics.widthPixels * 2,
                     maxHeight = metrics.heightPixels * 2
                 )
-                WallpaperConfig.setHomeBackgroundPath(context, saved)
+                withContext(Dispatchers.IO) {
+                    WallpaperConfig.setHomeBackgroundPath(context, saved)
+                }
                 homePath = saved
                 onMessage("Separate Home Screen wallpaper saved")
             } catch (_: Exception) {
@@ -213,9 +239,9 @@ fun SeparateHomeWallpaperRow(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-        if (hasHomeImage) {
+        if (hasHomeImage && validHomePath != null) {
             Image(
-                painter = rememberAsyncImagePainter(File(homePath!!)),
+                painter = rememberAsyncImagePainter(File(validHomePath)),
                 contentDescription = "Separate Home wallpaper",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -269,9 +295,13 @@ fun SeparateHomeWallpaperRow(
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color.Red.copy(alpha = 0.14f))
                     .clickable {
-                        WallpaperConfig.setHomeBackgroundPath(context, null)
-                        homePath = null
-                        onMessage("Removed separate Home wallpaper")
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                WallpaperConfig.setHomeBackgroundPath(context, null)
+                            }
+                            homePath = null
+                            onMessage("Removed separate Home wallpaper")
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -325,7 +355,6 @@ fun HideStockClockGuideScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val backdrop = rememberLayerBackdrop()
-    val bgBackdrop = rememberLayerBackdrop()
     val scrollState = rememberScrollState()
     val settings = remember { AppSettings.load(context) }
 
@@ -344,7 +373,7 @@ fun HideStockClockGuideScreen(
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = true)
+                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = settings.liquidGlassLens)
                             .padding(horizontal = 18.dp, vertical = 11.dp)
                     ) {
                         Text(
@@ -364,13 +393,9 @@ fun HideStockClockGuideScreen(
                         .fillMaxSize()
                         .layerBackdrop(backdrop)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .layerBackdrop(bgBackdrop)
-                    ) {
-                        AuroraMeshBackground()
-                    }
+                    AuroraMeshBackground()
+                }
+                CompositionLocalProvider(LocalAppBackdrop provides null) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()

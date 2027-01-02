@@ -177,11 +177,16 @@ object GitHubCatalogPublisher {
         // Best-effort purge jsDelivr cache
         runCatching {
             val purgeUrl = URL("https://purge.jsdelivr.net/gh/$OWNER/$REPO@$BRANCH/wallpapers.json")
-            (purgeUrl.openConnection() as HttpURLConnection).apply {
+            val purgeConn = (purgeUrl.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4000
                 readTimeout = 4000
                 requestMethod = "GET"
-            }.inputStream.close()
+            }
+            try {
+                purgeConn.inputStream.close()
+            } finally {
+                purgeConn.disconnect()
+            }
         }
 
         newItem
@@ -237,11 +242,16 @@ object GitHubCatalogPublisher {
 
         runCatching {
             val purgeUrl = URL("https://purge.jsdelivr.net/gh/$OWNER/$REPO@$BRANCH/wallpapers.json")
-            (purgeUrl.openConnection() as HttpURLConnection).apply {
+            val purgeConn = (purgeUrl.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 4000
                 readTimeout = 4000
                 requestMethod = "GET"
-            }.inputStream.close()
+            }
+            try {
+                purgeConn.inputStream.close()
+            } finally {
+                purgeConn.disconnect()
+            }
         }
     }
 

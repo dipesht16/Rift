@@ -33,7 +33,12 @@ object BitmapLoader {
         return maxW to outH
     }
 
-    fun loadOptimizedBitmap(path: String?, targetWidth: Int, targetHeight: Int): Bitmap? {
+    fun loadOptimizedBitmap(
+        path: String?,
+        targetWidth: Int,
+        targetHeight: Int,
+        preferredConfig: Bitmap.Config = Bitmap.Config.ARGB_8888
+    ): Bitmap? {
         if (path.isNullOrEmpty()) return null
         val file = File(path)
         if (!file.exists()) {
@@ -57,13 +62,13 @@ object BitmapLoader {
 
             options.inSampleSize = calculateInSampleSize(srcWidth, srcHeight, targetWidth, targetHeight)
             options.inJustDecodeBounds = false
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888
+            options.inPreferredConfig = preferredConfig
 
             val decodedBitmap = decodeWithOomFallback(path, options) ?: return null
 
             if (decodedBitmap.width != targetWidth || decodedBitmap.height != targetHeight) {
                 try {
-                    val outBitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                    val outBitmap = Bitmap.createBitmap(targetWidth, targetHeight, preferredConfig)
                     val canvas = Canvas(outBitmap)
                     val scale = max(
                         targetWidth.toFloat() / decodedBitmap.width.toFloat(),
@@ -88,7 +93,6 @@ object BitmapLoader {
             }
         } catch (e: OutOfMemoryError) {
             Log.e(TAG, "OutOfMemoryError loading bitmap: $path", e)
-            System.gc()
             null
         } catch (e: Exception) {
             Log.e(TAG, "Error loading bitmap: $path", e)
@@ -102,7 +106,6 @@ object BitmapLoader {
                 return BitmapFactory.decodeFile(path, options)
             } catch (oom: OutOfMemoryError) {
                 Log.w(TAG, "OutOfMemoryError decoding bitmap (attempt ${attempt + 1}): $path", oom)
-                System.gc()
                 options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
             }
         }

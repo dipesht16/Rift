@@ -164,9 +164,14 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(Unit) {
-        cacheSizeBytes = FileManager.getCacheSizeBytes(context)
-        val modelFile = DepthModelManager.getModelFile(context)
-        depthModelSizeBytes = if (DepthModelManager.isModelDownloaded(context)) modelFile.length() else 0L
+        val (cacheBytes, modelBytes) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val cache = FileManager.getCacheSizeBytes(context)
+            val modelFile = DepthModelManager.getModelFile(context)
+            val modelSize = if (modelFile.exists() && modelFile.length() > 0L) modelFile.length() else 0L
+            cache to modelSize
+        }
+        cacheSizeBytes = cacheBytes
+        depthModelSizeBytes = modelBytes
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -239,7 +244,7 @@ fun SettingsScreen(
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = true)
+                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = settings.liquidGlassLens)
                             .padding(horizontal = 18.dp, vertical = 11.dp)
                     ) {
                         Text(
@@ -441,6 +446,10 @@ fun SettingsScreen(
                                             } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                                                 pendingEnableNotifications = true
                                                 notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                            } else {
+                                                updateSettings(settings.copy(updateNotificationsEnabled = true))
+                                                com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.schedulePeriodicCheck(context)
+                                                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.settings_update_notifications_enabled)) }
                                             }
                                         } else {
                                             updateSettings(settings.copy(updateNotificationsEnabled = false))
@@ -465,7 +474,7 @@ fun SettingsScreen(
                                             scope.launch {
                                                 val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                                     com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.recordCheckedNow(context)
-                                                    com.dipesht16.riftwalls.data.repository.AppUpdater.checkForUpdateResult(context)
+                                                    com.dipesht16.riftwalls.data.repository.AppUpdater.checkForUpdateResult(context, forceRefresh = true)
                                                 }
                                                 isCheckingUpdate = false
                                                 when (result) {
@@ -1034,36 +1043,51 @@ private fun ThemeSegmentedRow(
 
         val tabBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
         var isDraggingPill by remember { mutableStateOf(false) }
-        var dragPillCenterX by remember { mutableStateOf(0f) }
+        var dragPillCenterX by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
 
         val activeBounds = tabBounds[selectedIndex] ?: (0f to 0f)
         val pillTargetX = if (isDraggingPill) {
-            (dragPillCenterX - activeBounds.second / 2f)
-                .coerceIn(0f, (tabBounds.values.maxOfOrNull { it.first + it.second } ?: 0f) - activeBounds.second)
+            val maxX = ((tabBounds.values.maxOfOrNull { it.first + it.second } ?: 0f) - activeBounds.second).coerceAtLeast(0f)
+            (dragPillCenterX - activeBounds.second / 2f).coerceIn(0f, maxX)
         } else {
             activeBounds.first
         }
-        val animatedPillX by animateFloatAsState(
+        val pillXState = animateFloatAsState(
             targetValue = pillTargetX,
             animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f),
             label = "themePillX"
         )
-        val animatedPillWidth by animateFloatAsState(
+        val pillWidthState = animateFloatAsState(
             targetValue = activeBounds.second,
             animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
             label = "themePillWidth"
         )
-        val velocityStretch = kotlin.math.abs(pillTargetX - animatedPillX)
-        val animatedStretch by animateFloatAsState(
-            targetValue = (velocityStretch / 220f).coerceIn(0f, 0.22f),
+        val stretchState = animateFloatAsState(
+            targetValue = if (isDraggingPill) 0.12f else 0f,
             animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f),
             label = "themePillStretch"
         )
-        val pillScale by animateFloatAsState(
+        val pillScaleState = animateFloatAsState(
             targetValue = if (isDraggingPill) 1.04f else 1f,
             animationSpec = spring(dampingRatio = 0.65f, stiffness = 400f),
             label = "themePillScale"
         )
+        val pillFillBrush = remember(AppColors.IsLight, AppColors.CardBg) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (AppColors.IsLight) 0.72f else 0.22f),
+                    AppColors.CardBg.copy(alpha = if (AppColors.IsLight) 0.55f else 0.42f)
+                )
+            )
+        }
+        val pillBorderBrush = remember(AppColors.IsLight) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (AppColors.IsLight) 0.90f else 0.45f),
+                    Color.White.copy(alpha = 0.10f)
+                )
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -1103,38 +1127,33 @@ private fun ThemeSegmentedRow(
                 }
                 .padding(4.dp)
         ) {
-            if (animatedPillWidth > 0f) {
-                val displayX = if (isDraggingPill) pillTargetX else animatedPillX
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(displayX.roundToInt(), 0) }
-                        .width(with(density) { animatedPillWidth.toDp() })
-                        .fillMaxHeight()
-                        .graphicsLayer {
-                            scaleX = pillScale * (1f + animatedStretch)
-                            scaleY = pillScale * (1f - animatedStretch * 0.5f)
-                        }
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (AppColors.IsLight) 0.72f else 0.22f),
-                                    AppColors.CardBg.copy(alpha = if (AppColors.IsLight) 0.55f else 0.42f)
-                                )
-                            ),
-                            RoundedCornerShape(10.dp)
-                        )
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (AppColors.IsLight) 0.90f else 0.45f),
-                                    Color.White.copy(alpha = 0.10f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .offset {
+                        val displayX = if (isDraggingPill) pillTargetX else pillXState.value
+                        IntOffset(displayX.roundToInt(), 0)
+                    }
+                    .width(with(density) { activeBounds.second.toDp() })
+                    .graphicsLayer {
+                        val w = pillWidthState.value
+                        alpha = if (w > 0f) 1f else 0f
+                        val s = pillScaleState.value
+                        val st = stretchState.value
+                        val widthRatio = if (activeBounds.second > 0f) (w / activeBounds.second) else 1f
+                        scaleX = s * (1f + st) * widthRatio
+                        scaleY = s * (1f - st * 0.5f)
+                    }
+                    .background(
+                        pillFillBrush,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .border(
+                        width = 1.dp,
+                        brush = pillBorderBrush,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+            )
 
             Row(
                 modifier = Modifier.fillMaxSize(),

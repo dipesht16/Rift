@@ -49,6 +49,7 @@ android {
         release {
             buildConfigField("String", "DEBUG_CATALOG_TOKEN", "\"\"")
             isMinifyEnabled = true
+            isShrinkResources = true
             val ksFile = file("release.jks")
             if (ksFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")

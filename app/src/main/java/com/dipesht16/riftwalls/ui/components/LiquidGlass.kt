@@ -34,7 +34,10 @@ fun Modifier.liquidGlass(
     surfaceAlpha: Float = if (AppColors.IsLight) 0.45f else 0.24f,
     blurRadiusDp: Float = 16f
 ): Modifier {
-    val enabled = LocalLiquidGlassEnabled.current && isLiquidGlassSupported() && backdrop != null
+    val enabled = LocalLiquidGlassEnabled.current &&
+        isLiquidGlassSupported() &&
+        backdrop != null &&
+        surfaceAlpha < 0.8f
 
     val tintColor = if (isSelected) {
         AppColors.AccentGold.copy(alpha = 0.22f)
@@ -42,8 +45,8 @@ fun Modifier.liquidGlass(
         AppColors.SecondaryBg.copy(alpha = surfaceAlpha)
     }
 
-    // Fallback for Android < 13, reduced blur mode, or missing backdrop
-    if (!enabled || backdrop == null) {
+    // Fallback for Android < 13, reduced blur mode, opaque surfaces, or missing backdrop
+    if (!enabled) {
         val edgeColor = if (isSelected) {
             AppColors.AccentGold.copy(alpha = 0.85f)
         } else {
@@ -54,8 +57,10 @@ fun Modifier.liquidGlass(
             .border(1.dp, edgeColor, shape)
     }
 
+    val nonNullBackdrop = backdrop ?: return this.background(tintColor, shape)
+
     return this.drawBackdrop(
-        backdrop = backdrop,
+        backdrop = nonNullBackdrop,
         shape = { shape },
         effects = {
             vibrancy()

@@ -124,23 +124,66 @@ fun ImageColorPickerDialog(
 
     LaunchedEffect(imagePath) {
         isLoading = true
-        val result = withContext(Dispatchers.IO) {
-            val loaded = imagePath?.let { BitmapLoader.loadOptimizedBitmap(it, 720, 1280) }
-            val safeBmp = if (
-                loaded != null &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                loaded.config == Bitmap.Config.HARDWARE
-            ) {
-                loaded.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                loaded
+        var resultBmp: Bitmap? = null
+        var assigned = false
+        try {
+            val result = withContext(Dispatchers.IO) {
+                val loaded = imagePath?.let { path ->
+                    val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeFile(path, opts)
+                    val w = opts.outWidth
+                    val h = opts.outHeight
+                    if (w > 0 && h > 0) {
+                        val maxDim = 960f
+                        val scale = (maxDim / maxOf(w, h)).coerceAtMost(1f)
+                        val tw = (w * scale).toInt().coerceAtLeast(1)
+                        val th = (h * scale).toInt().coerceAtLeast(1)
+                        BitmapLoader.loadOptimizedBitmap(path, tw, th)
+                    } else null
+                }
+                val safeBmp = if (
+                    loaded != null &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    loaded.config == Bitmap.Config.HARDWARE
+                ) {
+                    val copied = loaded.copy(Bitmap.Config.ARGB_8888, false)
+                    loaded.recycle()
+                    copied
+                } else {
+                    loaded
+                }
+                val extracted = safeBmp?.let { extractWallpaperSwatches(it) } ?: emptyList()
+                safeBmp to extracted
             }
-            val extracted = safeBmp?.let { extractWallpaperSwatches(it) } ?: emptyList()
-            safeBmp to extracted
+            resultBmp = result.first
+            val prev = bitmap
+            bitmap = result.first
+            swatches = result.second
+            isLoading = false
+            assigned = true
+            if (prev != null && prev !== result.first && !prev.isRecycled) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    { if (!prev.isRecycled) prev.recycle() },
+                    500L
+                )
+            }
+        } finally {
+            if (!assigned && resultBmp != null && !resultBmp.isRecycled) {
+                resultBmp.recycle()
+            }
         }
-        bitmap = result.first
-        swatches = result.second
-        isLoading = false
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val bmp = bitmap
+            bitmap = null
+            if (bmp != null && !bmp.isRecycled) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    { if (!bmp.isRecycled) bmp.recycle() },
+                    500L
+                )
+            }
+        }
     }
 
     Dialog(
@@ -180,7 +223,7 @@ fun ImageColorPickerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = String.format("#%06X", 0xFFFFFF and selectedColor),
+                        text = String.format(java.util.Locale.US, "#%06X", 0xFFFFFF and selectedColor),
                         color = AppColors.TextSecondary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -408,28 +451,41 @@ private fun colorDist(c1: Int, c2: Int): Float {
 internal suspend fun extractSwatchesFromPath(imagePath: String, maxSwatches: Int = 6): List<Int> =
     withContext(Dispatchers.IO) {
         val loaded = BitmapLoader.loadOptimizedBitmap(imagePath, 240, 420) ?: return@withContext emptyList()
-        val safeBmp = if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            loaded.config == Bitmap.Config.HARDWARE
-        ) {
-            loaded.copy(Bitmap.Config.ARGB_8888, false)
-        } else {
-            loaded
+        var safeBmp: Bitmap? = null
+        try {
+            safeBmp = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                loaded.config == Bitmap.Config.HARDWARE
+            ) {
+                loaded.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                loaded
+            }
+            safeBmp?.let { extractWallpaperSwatches(it, maxSwatches) } ?: emptyList()
+        } finally {
+            if (safeBmp != null && safeBmp !== loaded && !safeBmp.isRecycled) {
+                safeBmp.recycle()
+            }
+            if (!loaded.isRecycled) {
+                loaded.recycle()
+            }
         }
-        val swatches = safeBmp?.let { extractWallpaperSwatches(it, maxSwatches) } ?: emptyList()
-        if (safeBmp !== loaded) safeBmp?.recycle()
-        swatches
     }
 
 internal fun extractWallpaperSwatches(bitmap: Bitmap, maxSwatches: Int = 6): List<Int> {
     if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
+    val w = bitmap.width
+    val h = bitmap.height
+    val pixels = IntArray(w * h)
+    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
     val buckets = HashMap<Int, ColorBucket>()
     val grid = 20
     for (gy in 0 until grid) {
-        val py = ((gy + 0.5f) / grid * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+        val py = ((gy + 0.5f) / grid * h).toInt().coerceIn(0, h - 1)
+        val rowOff = py * w
         for (gx in 0 until grid) {
-            val px = ((gx + 0.5f) / grid * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-            val pixel = bitmap.getPixel(px, py)
+            val px = ((gx + 0.5f) / grid * w).toInt().coerceIn(0, w - 1)
+            val pixel = pixels[rowOff + px]
             if (AndroidColor.alpha(pixel) < 128) continue
             val r = AndroidColor.red(pixel)
             val g = AndroidColor.green(pixel)

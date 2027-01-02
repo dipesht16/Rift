@@ -194,13 +194,15 @@ data class WallpaperConfig(
             persistActiveFile(deCtx, homeBackgroundPath, "home_bg_active.png") ?: homeBackgroundPath
         } else null
 
+        val revision = System.nanoTime()
         writePrefs(
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
             backgroundImagePath = persistedBg,
             foregroundImagePath = persistedFg,
             persistedInpaintedBg = persistedInpaintedBg,
             persistedDepthMap = persistedDepthMap,
-            persistedHomeBg = persistedHomeBg
+            persistedHomeBg = persistedHomeBg,
+            revision = revision
         )
         if (deCtx !== context) {
             writePrefs(
@@ -209,7 +211,8 @@ data class WallpaperConfig(
                 foregroundImagePath = persistedFg,
                 persistedInpaintedBg = persistedInpaintedBg,
                 persistedDepthMap = persistedDepthMap,
-                persistedHomeBg = persistedHomeBg
+                persistedHomeBg = persistedHomeBg,
+                revision = revision
             )
         }
     }
@@ -220,7 +223,8 @@ data class WallpaperConfig(
         foregroundImagePath: String?,
         persistedInpaintedBg: String?,
         persistedDepthMap: String?,
-        persistedHomeBg: String?
+        persistedHomeBg: String?,
+        revision: Long
     ) {
         prefs.edit().apply {
             putFloat("fontSize", fontSize)
@@ -318,7 +322,7 @@ data class WallpaperConfig(
 
             putString("backgroundPath", backgroundImagePath)
             putString("foregroundPath", foregroundImagePath)
-            putLong("wallpaperRevision", System.nanoTime())
+            putLong("wallpaperRevision", revision)
             if (!persistedInpaintedBg.isNullOrBlank()) {
                 putString("inpaintedBackgroundPath", persistedInpaintedBg)
             } else {
@@ -442,7 +446,27 @@ data class WallpaperConfig(
                 val dir = File(deCtx.filesDir, "active_wallpaper").apply { mkdirs() }
                 val dest = File(dir, fileName)
                 if (src.absolutePath != dest.absolutePath) {
-                    src.copyTo(dest, overwrite = true)
+                    val unchanged = dest.exists() &&
+                        dest.length() == src.length() &&
+                        dest.lastModified() >= src.lastModified()
+                    if (!unchanged) {
+                        val tmp = File(dir, "$fileName.tmp")
+                        try {
+                            src.inputStream().use { input ->
+                                tmp.outputStream().use { output ->
+                                    input.copyTo(output)
+                                    output.fd.sync()
+                                }
+                            }
+                            if (!tmp.renameTo(dest)) {
+                                tmp.copyTo(dest, overwrite = true)
+                                tmp.delete()
+                            }
+                        } catch (e: Exception) {
+                            tmp.delete()
+                            throw e
+                        }
+                    }
                 }
                 dest.absolutePath
             } catch (_: Exception) {
@@ -580,7 +604,7 @@ data class WallpaperConfig(
                 customTextSize = prefs.getFloat("customTextSize", 0.036f),
                 customTextColor = prefs.getInt("customTextColor", -1),
                 customTextAllCaps = prefs.getBoolean("customTextAllCaps", false),
-                customTextFont = prefs.getString("customTextFont", prefs.getString("dateFont", "Roboto") ?: "Roboto") ?: "Roboto",
+                customTextFont = prefs.getString("customTextFont", null) ?: prefs.getString("dateFont", "Roboto") ?: "Roboto",
                 customTextAnimStyle = prefs.getString("customTextAnimStyle", "off") ?: "off",
                 customTextAnimDurationMs = prefs.getInt("customTextAnimDurationMs", 1000),
                 customTextAnimDelayMs = prefs.getInt("customTextAnimDelayMs", 0),
@@ -592,15 +616,27 @@ data class WallpaperConfig(
                 },
                 wallpaperRevision = prefs.getLong("wallpaperRevision", 0L)
             )
-            if (deCtx !== context && prefs !== dePrefs && isUserUnlocked(context)) {
-                val deBg = dePrefs.getString("backgroundPath", null)
-                val needDeMigration = deBg.isNullOrBlank() || !File(deBg).exists()
-                if (needDeMigration && !config.backgroundPath.isNullOrBlank() && File(config.backgroundPath).exists()) {
-                    config.saveToSharedPreferences(context)
-                }
+            if (deCtx !== context && prefs !== dePrefs && isUserUnlocked(context) &&
+                deMigrationInFlight.compareAndSet(false, true)
+            ) {
+                val appCtx = context.applicationContext
+                Thread({
+                    try {
+                        val deBg = dePrefs.getString("backgroundPath", null)
+                        val needDeMigration = deBg.isNullOrBlank() || !File(deBg).exists()
+                        if (needDeMigration && !config.backgroundPath.isNullOrBlank() && File(config.backgroundPath).exists()) {
+                            config.saveToSharedPreferences(appCtx)
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        deMigrationInFlight.set(false)
+                    }
+                }, "rift-de-migration").start()
             }
             return config
         }
+
+        private val deMigrationInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
         private val stickerJson = Json { ignoreUnknownKeys = true }
     }

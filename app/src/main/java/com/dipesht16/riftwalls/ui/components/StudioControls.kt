@@ -83,6 +83,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
@@ -254,15 +255,19 @@ fun DepthSliderRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = label,
-                color = titleColor,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp)
-            )
+            if (label.isNotEmpty()) {
+                Text(
+                    text = label,
+                    color = titleColor,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp)
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = valueText,
@@ -397,7 +402,12 @@ fun LiquidGlassSliderTrack(
         modifier = modifier
             .height(24.dp)
             .alpha(if (isEnabled) 1f else 0.45f)
-            .liquidGlass(shape = RoundedCornerShape(50), surfaceAlpha = 0.12f, blurRadiusDp = 12f)
+            .liquidGlass(
+                shape = RoundedCornerShape(50),
+                useOpticalLens = false,
+                surfaceAlpha = 0.12f,
+                blurRadiusDp = 12f
+            )
             .clip(RoundedCornerShape(50))
             .onSizeChanged { trackWidthPx = it.width.toFloat() }
                 .pointerInput(isEnabled, min, max) {
@@ -705,7 +715,12 @@ fun LiquidGlassResetButton(
     Box(
         modifier = modifier
             .size(24.dp)
-            .liquidGlass(shape = CircleShape, surfaceAlpha = 0.14f, blurRadiusDp = 12f)
+            .liquidGlass(
+                shape = CircleShape,
+                useOpticalLens = false,
+                surfaceAlpha = 0.14f,
+                blurRadiusDp = 12f
+            )
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -1441,8 +1456,20 @@ fun FontFamilyPickerSection(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val customFontsVersion = FontHelper.customFontsVersion
-    val catalog = remember(customFontsVersion) { FontHelper.getFontCatalog(context) }
-    var favoriteIds by remember(customFontsVersion) { mutableStateOf(FontHelper.getFavoriteFontIds(context)) }
+    val catalog by produceState(
+        initialValue = emptyList<com.dipesht16.riftwalls.ui.theme.FontFamilyGroup>(),
+        key1 = customFontsVersion
+    ) {
+        value = withContext(Dispatchers.IO) {
+            FontHelper.getFontCatalog(context)
+        }
+    }
+    var favoriteIds by remember(customFontsVersion) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(customFontsVersion) {
+        favoriteIds = withContext(Dispatchers.IO) {
+            FontHelper.getFavoriteFontIds(context)
+        }
+    }
     var selectedCategory by remember { mutableStateOf(FontCategory.ALL) }
     var pendingDeleteFont by remember { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -1484,14 +1511,27 @@ fun FontFamilyPickerSection(
     }
     val activeVariant = selectedFamilyGroup?.variants?.firstOrNull { it.id == selectedFontId }
         ?: selectedFamilyGroup?.defaultVariant
-    val activeFontFamily = remember(selectedFontId, customFontsVersion) {
-        FontHelper.getComposeFontFamily(context, selectedFontId)
+    val activeFontFamily by androidx.compose.runtime.produceState<androidx.compose.ui.text.font.FontFamily>(
+        initialValue = androidx.compose.ui.text.font.FontFamily.Default,
+        key1 = selectedFontId,
+        key2 = customFontsVersion
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            FontHelper.getComposeFontFamily(context, selectedFontId)
+        }
     }
-    val activeDisplayText = remember(selectedFontId, previewText, customFontsVersion) {
-        if (previewText.contains(':') && !FontHelper.hasGlyph(context, selectedFontId, ':')) {
-            previewText.replace(":", " ").replace(Regex("\\s+"), " ").trim()
-        } else {
-            previewText
+    val activeDisplayText by androidx.compose.runtime.produceState(
+        initialValue = previewText,
+        key1 = selectedFontId,
+        key2 = previewText,
+        key3 = customFontsVersion
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (previewText.contains(':') && !FontHelper.hasGlyph(context, selectedFontId, ':')) {
+                previewText.replace(":", " ").replace(Regex("\\s+"), " ").trim()
+            } else {
+                previewText
+            }
         }
     }
     val isActiveFav = selectedFamilyGroup?.variants?.any { it.id in favoriteIds } == true
@@ -2194,7 +2234,12 @@ fun <T> StudioSegmentedCapsule(
             .fillMaxWidth()
             .height(36.dp)
             .alpha(if (isEnabled) 1f else 0.45f)
-            .liquidGlass(shape = RoundedCornerShape(50), surfaceAlpha = 0.14f, blurRadiusDp = 12f)
+            .liquidGlass(
+                shape = RoundedCornerShape(50),
+                useOpticalLens = false,
+                surfaceAlpha = 0.14f,
+                blurRadiusDp = 12f
+            )
             .clip(RoundedCornerShape(50))
             .padding(3.dp)
     ) {
@@ -2206,10 +2251,14 @@ fun <T> StudioSegmentedCapsule(
         )
         Box(
             modifier = Modifier
-                .offset(x = indicatorOffset)
+                .offset { IntOffset(indicatorOffset.roundToPx(), 0) }
                 .width(segWidth)
                 .fillMaxSize()
-                .liquidGlass(shape = RoundedCornerShape(50), isSelected = true)
+                .liquidGlass(
+                    shape = RoundedCornerShape(50),
+                    isSelected = true,
+                    useOpticalLens = false
+                )
         )
         Row(
             modifier = Modifier.fillMaxSize(),

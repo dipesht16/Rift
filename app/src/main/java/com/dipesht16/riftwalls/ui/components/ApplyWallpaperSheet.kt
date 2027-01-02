@@ -436,27 +436,30 @@ object WallpaperApplier {
         config: WallpaperConfig,
         target: WallpaperApplyTarget
     ): Result<String?> = runCatching {
-        val existingHomeBg = WallpaperConfig.getHomeBackgroundPath(context)
-        val resolvedInpainted = when {
-            !data.inpaintedBackgroundPath.isNullOrBlank() && java.io.File(data.inpaintedBackgroundPath).exists() ->
-                data.inpaintedBackgroundPath
-            config.depthEnabled && !data.originalImagePath.isNullOrBlank() && !data.foregroundImagePath.isNullOrBlank() ->
-                BackgroundInpainter.inpaintFromMask(context, data.originalImagePath, data.foregroundImagePath)
-            else -> null
+        val (updatedConfig, existingHomeBg) = withContext(Dispatchers.IO) {
+            val homeBg = WallpaperConfig.getHomeBackgroundPath(context)
+            val resolvedInpainted = when {
+                !data.inpaintedBackgroundPath.isNullOrBlank() && java.io.File(data.inpaintedBackgroundPath).exists() ->
+                    data.inpaintedBackgroundPath
+                config.depthEnabled && !data.originalImagePath.isNullOrBlank() && !data.foregroundImagePath.isNullOrBlank() ->
+                    BackgroundInpainter.inpaintFromMask(context, data.originalImagePath, data.foregroundImagePath)
+                else -> null
+            }
+            val nextConfig = config.copy(
+                liveDisplayTarget = target.configKey,
+                homeBackgroundPath = homeBg,
+                inpaintedBackgroundPath = resolvedInpainted,
+                depthMapPath = data.depthMapPath
+            )
+            nextConfig.saveToSharedPreferences(
+                context = context,
+                backgroundImagePath = data.originalImagePath,
+                foregroundImagePath = data.foregroundImagePath,
+                inpaintedImagePath = resolvedInpainted,
+                depthMapImagePath = data.depthMapPath
+            )
+            nextConfig to homeBg
         }
-        val updatedConfig = config.copy(
-            liveDisplayTarget = target.configKey,
-            homeBackgroundPath = existingHomeBg,
-            inpaintedBackgroundPath = resolvedInpainted,
-            depthMapPath = data.depthMapPath
-        )
-        updatedConfig.saveToSharedPreferences(
-            context = context,
-            backgroundImagePath = data.originalImagePath,
-            foregroundImagePath = data.foregroundImagePath,
-            inpaintedImagePath = resolvedInpainted,
-            depthMapImagePath = data.depthMapPath
-        )
         val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
             putExtra(
                 WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
@@ -517,6 +520,11 @@ object WallpaperApplier {
             null
         }
         val outBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val stickerCache = mutableMapOf<String, Bitmap>()
+        fun resolveSticker(path: String): Bitmap? {
+            stickerCache[path]?.let { if (!it.isRecycled) return it }
+            return decodeSticker(path, width, height)?.also { stickerCache[path] = it }
+        }
         try {
             val canvas = Canvas(outBitmap)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -533,7 +541,7 @@ object WallpaperApplier {
 
             if (config.stickers.any { it.layer == "behind_subject" }) {
                 ClockGlassRenderer.drawStickersLayer(
-                    canvas, width, height, config.stickers, "behind_subject", ::decodeSticker
+                    canvas, width, height, config.stickers, "behind_subject", ::resolveSticker
                 )
             }
             if (fgBitmap != null) {
@@ -545,7 +553,7 @@ object WallpaperApplier {
             }
             if (config.stickers.any { it.layer == "in_front" }) {
                 ClockGlassRenderer.drawStickersLayer(
-                    canvas, width, height, config.stickers, "in_front", ::decodeSticker
+                    canvas, width, height, config.stickers, "in_front", ::resolveSticker
                 )
             }
 
@@ -556,16 +564,25 @@ object WallpaperApplier {
             }
             WallpaperManager.getInstance(context).setBitmap(outBitmap, null, true, flags)
         } finally {
+            stickerCache.values.forEach { if (!it.isRecycled) it.recycle() }
+            stickerCache.clear()
             if (!bgBitmap.isRecycled) bgBitmap.recycle()
             if (fgBitmap != null && !fgBitmap.isRecycled) fgBitmap.recycle()
             if (!outBitmap.isRecycled) outBitmap.recycle()
         }
     }
 
-    private fun decodeSticker(path: String): Bitmap? {
+    private fun decodeSticker(path: String, maxW: Int, maxH: Int): Bitmap? {
         val file = File(path)
         if (!file.exists()) return null
-        return BitmapFactory.decodeFile(path)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxW || bounds.outHeight / sample > maxH) {
+            sample *= 2
+        }
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 }
 

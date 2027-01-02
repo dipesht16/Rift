@@ -1,6 +1,7 @@
 package com.dipesht16.riftwalls.data.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -19,20 +20,43 @@ data class WallpaperProject(
     val configJson: String = "{}",
     val originalConfigJson: String? = null
 ) {
+    @Transient
+    @Volatile
+    private var cachedConfig: WallpaperConfig? = null
+
+    @Transient
+    @Volatile
+    private var cachedOriginalConfig: WallpaperConfig? = null
+
+    @Transient
+    @Volatile
+    private var originalConfigDecoded: Boolean = false
+
     val config: WallpaperConfig
-        get() = try {
-            projectJson.decodeFromString<WallpaperConfig>(configJson)
-        } catch (_: Exception) {
-            WallpaperConfig()
+        get() {
+            cachedConfig?.let { return it }
+            val decoded = try {
+                projectJson.decodeFromString<WallpaperConfig>(configJson)
+            } catch (_: Exception) {
+                WallpaperConfig()
+            }
+            cachedConfig = decoded
+            return decoded
         }
 
     val originalConfig: WallpaperConfig?
-        get() = originalConfigJson?.let { raw ->
-            try {
-                projectJson.decodeFromString<WallpaperConfig>(raw)
-            } catch (_: Exception) {
-                null
+        get() {
+            if (originalConfigDecoded) return cachedOriginalConfig
+            val decoded = originalConfigJson?.let { raw ->
+                try {
+                    projectJson.decodeFromString<WallpaperConfig>(raw)
+                } catch (_: Exception) {
+                    null
+                }
             }
+            cachedOriginalConfig = decoded
+            originalConfigDecoded = true
+            return decoded
         }
 
     companion object {

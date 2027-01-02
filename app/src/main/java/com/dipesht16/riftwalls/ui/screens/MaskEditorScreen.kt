@@ -154,6 +154,7 @@ fun MaskEditorScreen(
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var maskBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isImagesLoaded by remember { mutableStateOf(false) }
+    var imageLoadFailed by remember(originalImagePath) { mutableStateOf(false) }
     var isGenerating by remember { mutableStateOf(false) }
     var isProcessingCircle by remember { mutableStateOf(false) }
 
@@ -179,16 +180,81 @@ fun MaskEditorScreen(
     var canvasHeightPx by remember { mutableFloatStateOf(1f) }
 
     LaunchedEffect(originalImagePath, initialMaskPath) {
-        withContext(Dispatchers.IO) {
-            val orig = BitmapFactory.decodeFile(originalImagePath)
-            val mask = if (!initialMaskPath.isNullOrEmpty() && File(initialMaskPath).exists()) {
-                BitmapFactory.decodeFile(initialMaskPath)
-            } else null
-            withContext(Dispatchers.Main) {
-                originalBitmap = orig
-                maskBitmap = mask
-                isImagesLoaded = orig != null
+        var loadedOrig: Bitmap? = null
+        var loadedMask: Bitmap? = null
+        var assigned = false
+        try {
+            val pair = withContext(Dispatchers.IO) {
+                val orig = decodeCappedForEditor(originalImagePath, 1440)
+                val mask = if (!initialMaskPath.isNullOrEmpty() && File(initialMaskPath).exists()) {
+                    decodeCappedForEditor(initialMaskPath, 1440)
+                } else null
+                orig to mask
             }
+            loadedOrig = pair.first
+            loadedMask = pair.second
+            val prevOrig = originalBitmap
+            val prevMask = maskBitmap
+            originalBitmap = loadedOrig
+            maskBitmap = loadedMask
+            isImagesLoaded = loadedOrig != null
+            imageLoadFailed = loadedOrig == null
+            assigned = true
+            val recycleHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            if (prevOrig != null && prevOrig !== loadedOrig && !prevOrig.isRecycled) {
+                recycleHandler.postDelayed({ if (!prevOrig.isRecycled) prevOrig.recycle() }, 500L)
+            }
+            if (prevMask != null && prevMask !== loadedMask && !prevMask.isRecycled) {
+                recycleHandler.postDelayed({ if (!prevMask.isRecycled) prevMask.recycle() }, 500L)
+            }
+        } finally {
+            if (!assigned) {
+                loadedOrig?.takeIf { !it.isRecycled }?.recycle()
+                loadedMask?.takeIf { !it.isRecycled }?.recycle()
+            }
+        }
+    }
+
+    val mainRecycleHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    fun recycleBitmapLater(bmp: Bitmap?) {
+        if (bmp == null || bmp.isRecycled) return
+        mainRecycleHandler.postDelayed({ if (!bmp.isRecycled) bmp.recycle() }, 500L)
+    }
+
+    fun clearAndRecycleEdits(list: MutableList<MaskEdit>) {
+        list.forEach { edit ->
+            if (edit is MaskEdit.RegionMask) {
+                recycleBitmapLater(edit.mask)
+            }
+        }
+        list.clear()
+    }
+
+    fun enforceRegionMaskCap(list: MutableList<MaskEdit>, maxRegionMasks: Int = 12) {
+        var count = list.count { it is MaskEdit.RegionMask }
+        var i = 0
+        while (count > maxRegionMasks && i < list.size) {
+            val item = list[i]
+            if (item is MaskEdit.RegionMask) {
+                list.removeAt(i)
+                recycleBitmapLater(item.mask)
+                count--
+            } else {
+                i++
+            }
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            clearAndRecycleEdits(edits)
+            clearAndRecycleEdits(redoEdits)
+            val orig = originalBitmap
+            val mask = maskBitmap
+            originalBitmap = null
+            maskBitmap = null
+            recycleBitmapLater(orig)
+            recycleBitmapLater(mask)
         }
     }
 
@@ -207,7 +273,21 @@ fun MaskEditorScreen(
     ) { _ ->
         if (!isImagesLoaded) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = AppColors.AccentGold)
+                if (imageLoadFailed) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Could not load image",
+                            color = AppColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        TextButton(onClick = onCancel) {
+                            Text("Back", color = AppColors.AccentGold)
+                        }
+                    }
+                } else {
+                    CircularProgressIndicator(color = AppColors.AccentGold)
+                }
             }
             return@Scaffold
         }
@@ -287,23 +367,33 @@ fun MaskEditorScreen(
                                     val smart = currentIsCircleSmart
                                     val subtract = currentIsCircleSubtract
                                     scope.launch {
-                                        val mask = generateCircleMask(
-                                            original = orig,
-                                            circlePoints = points,
-                                            viewWidth = currentCW,
-                                            viewHeight = currentCH,
-                                            smartRefine = smart
-                                        )
-                                        isProcessingCircle = false
-                                        if (mask != null) {
-                                            redoEdits.clear()
-                                            edits.add(
-                                                MaskEdit.RegionMask(
-                                                    mask = mask,
-                                                    imageBitmap = mask.asImageBitmap(),
-                                                    isSubtract = subtract
-                                                )
+                                        var mask: Bitmap? = null
+                                        var added = false
+                                        try {
+                                            mask = generateCircleMask(
+                                                original = orig,
+                                                circlePoints = points,
+                                                viewWidth = currentCW,
+                                                viewHeight = currentCH,
+                                                smartRefine = smart
                                             )
+                                            if (mask != null) {
+                                                clearAndRecycleEdits(redoEdits)
+                                                edits.add(
+                                                    MaskEdit.RegionMask(
+                                                        mask = mask,
+                                                        imageBitmap = mask.asImageBitmap(),
+                                                        isSubtract = subtract
+                                                    )
+                                                )
+                                                enforceRegionMaskCap(edits)
+                                                added = true
+                                            }
+                                        } finally {
+                                            if (!added && mask != null && !mask.isRecycled) {
+                                                mask.recycle()
+                                            }
+                                            isProcessingCircle = false
                                         }
                                     }
                                 }
@@ -402,7 +492,7 @@ fun MaskEditorScreen(
                                                                 if (!strokeStarted) {
                                                                     if ((pos - startPos).getDistance() >= touchSlopPx) {
                                                                         strokeStarted = true
-                                                                        redoEdits.clear()
+                                                                        clearAndRecycleEdits(redoEdits)
                                                                         activePoints.clear()
                                                                         activePoints.add(startPos)
                                                                         activePoints.add(pos)
@@ -684,7 +774,7 @@ fun MaskEditorScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "${brushSizeDp.roundToInt()} px",
+                                        text = "${brushSizeDp.roundToInt()} dp",
                                         color = AppColors.TextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -708,7 +798,7 @@ fun MaskEditorScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "${featherDp.roundToInt()} ft",
+                                        text = "${featherDp.roundToInt()} dp",
                                         color = AppColors.TextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -781,7 +871,7 @@ fun MaskEditorScreen(
                         contentDescription = "Back",
                         backdrop = backdrop,
                         useOpticalLens = useOpticalLens,
-                        onClick = { handleBack() }
+                        onClick = { if (!isGenerating && !isProcessingCircle) handleBack() }
                     )
 
                     Text(
@@ -795,8 +885,9 @@ fun MaskEditorScreen(
                         backdrop = backdrop,
                         useOpticalLens = useOpticalLens
                     ) {
+                        val canMutateEdits = !isGenerating && !isProcessingCircle
                         IconButton(
-                            enabled = edits.isNotEmpty(),
+                            enabled = canMutateEdits && edits.isNotEmpty(),
                             onClick = {
                                 if (edits.isNotEmpty()) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -808,12 +899,12 @@ fun MaskEditorScreen(
                             Icon(
                                 Icons.AutoMirrored.Rounded.Undo,
                                 contentDescription = "Undo",
-                                tint = if (edits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
+                                tint = if (canMutateEdits && edits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
-                            enabled = redoEdits.isNotEmpty(),
+                            enabled = canMutateEdits && redoEdits.isNotEmpty(),
                             onClick = {
                                 if (redoEdits.isNotEmpty()) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -825,16 +916,17 @@ fun MaskEditorScreen(
                             Icon(
                                 Icons.AutoMirrored.Rounded.Redo,
                                 contentDescription = "Redo",
-                                tint = if (redoEdits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
+                                tint = if (canMutateEdits && redoEdits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
+                            enabled = canMutateEdits && (edits.isNotEmpty() || redoEdits.isNotEmpty()),
                             onClick = {
                                 if (edits.isNotEmpty() || redoEdits.isNotEmpty()) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    edits.clear()
-                                    redoEdits.clear()
+                                    clearAndRecycleEdits(edits)
+                                    clearAndRecycleEdits(redoEdits)
                                 }
                             },
                             modifier = Modifier.size(34.dp)
@@ -842,7 +934,7 @@ fun MaskEditorScreen(
                             Icon(
                                 Icons.Rounded.Refresh,
                                 contentDescription = "Reset Strokes",
-                                tint = AppColors.TextPrimary,
+                                tint = if (canMutateEdits && (edits.isNotEmpty() || redoEdits.isNotEmpty())) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
@@ -850,19 +942,26 @@ fun MaskEditorScreen(
                             enabled = isImagesLoaded && !isGenerating && !isProcessingCircle,
                             onClick = {
                                 val currentOrig = originalBitmap ?: return@IconButton
+                                val appCtx = context.applicationContext
                                 isGenerating = true
                                 scope.launch {
-                                    val resultBitmap = generateCutoutBitmap(
-                                        original = currentOrig,
-                                        initialMask = maskBitmap,
-                                        edits = edits.toList(),
-                                        viewWidth = canvasWidthPx,
-                                        viewHeight = canvasHeightPx
-                                    )
-                                    val savedPath = FileManager.saveForegroundBitmap(context, resultBitmap, "refined")
-                                    resultBitmap.recycle()
-                                    isGenerating = false
-                                    onApply(savedPath)
+                                    var resultBitmap: Bitmap? = null
+                                    try {
+                                        resultBitmap = generateCutoutBitmap(
+                                            original = currentOrig,
+                                            initialMask = maskBitmap,
+                                            edits = edits.toList(),
+                                            viewWidth = canvasWidthPx,
+                                            viewHeight = canvasHeightPx
+                                        )
+                                        val savedPath = FileManager.saveForegroundBitmap(appCtx, resultBitmap, "refined")
+                                        onApply(savedPath)
+                                    } finally {
+                                        if (resultBitmap != null && !resultBitmap.isRecycled) {
+                                            resultBitmap.recycle()
+                                        }
+                                        isGenerating = false
+                                    }
                                 }
                             },
                             modifier = Modifier.size(34.dp)
@@ -1301,21 +1400,21 @@ private suspend fun generateCircleMask(
         }
         if (borderCount == 0) return@withContext regionMask
 
-        // 3. Find dominant background color cluster on the border (using 4-bit quantized RGB bins)
-        val binCounts = HashMap<Int, Int>()
-        val binSumR = HashMap<Int, Long>()
-        val binSumG = HashMap<Int, Long>()
-        val binSumB = HashMap<Int, Long>()
+        // 3. Find dominant background color cluster on the border (flat 4-bit quantized RGB arrays, zero boxing)
+        val binCounts = IntArray(4096)
+        val binSumR = LongArray(4096)
+        val binSumG = LongArray(4096)
+        val binSumB = LongArray(4096)
         for (i in 0 until borderCount) {
             val c = photoPixels[borderIndices[i]]
             val r = (c shr 16) and 0xFF
             val g = (c shr 8) and 0xFF
             val b = c and 0xFF
             val key = ((r ushr 4) shl 8) or ((g ushr 4) shl 4) or (b ushr 4)
-            binCounts[key] = (binCounts[key] ?: 0) + 1
-            binSumR[key] = (binSumR[key] ?: 0L) + r
-            binSumG[key] = (binSumG[key] ?: 0L) + g
-            binSumB[key] = (binSumB[key] ?: 0L) + b
+            binCounts[key]++
+            binSumR[key] += r.toLong()
+            binSumG[key] += g.toLong()
+            binSumB[key] += b.toLong()
         }
 
         // Pick the most frequent border cluster that has clear contrast from at least some core samples
@@ -1323,30 +1422,35 @@ private suspend fun generateCircleMask(
         var bgG = 0f
         var bgB = 0f
         var bestScore = -1f
-        for ((key, count) in binCounts) {
-            val mr = (binSumR[key]!! / count).toFloat()
-            val mg = (binSumG[key]!! / count).toFloat()
-            val mb = (binSumB[key]!! / count).toFloat()
-            var maxCoreDist = 0f
+        val minCoreDistSq = 26f * 26f
+        for (key in 0 until 4096) {
+            val count = binCounts[key]
+            if (count == 0) continue
+            val mr = (binSumR[key] / count).toFloat()
+            val mg = (binSumG[key] / count).toFloat()
+            val mb = (binSumB[key] / count).toFloat()
+            var maxCoreDistSq = 0f
             for (core in coreColors) {
-                val d = colorDist(mr, mg, mb, core[0].toFloat(), core[1].toFloat(), core[2].toFloat())
-                if (d > maxCoreDist) maxCoreDist = d
+                val dSq = colorDistSq(mr, mg, mb, core[0].toFloat(), core[1].toFloat(), core[2].toFloat())
+                if (dSq > maxCoreDistSq) maxCoreDistSq = dSq
             }
-            val score = count * maxCoreDist
-            if (maxCoreDist > 26f && score > bestScore) {
-                bestScore = score
-                bgR = mr
-                bgG = mg
-                bgB = mb
+            if (maxCoreDistSq > minCoreDistSq) {
+                val score = count * kotlin.math.sqrt(maxCoreDistSq)
+                if (score > bestScore) {
+                    bestScore = score
+                    bgR = mr
+                    bgG = mg
+                    bgB = mb
+                }
             }
         }
 
         // No contrasting background found -> return full feathered loop
         if (bestScore < 0f) return@withContext regionMask
 
-        // 4. Connected BFS peeling background inward from loop edges
-        val bgThreshold = 52f
-        val localStepThreshold = 28f
+        // 4. Connected BFS peeling background inward from loop edges (squared thresholds, no sqrt per pixel)
+        val bgThresholdSq = 52f * 52f
+        val localStepThresholdSq = 28f * 28f
         val isBg = BooleanArray(total)
         val queue = IntArray(insideCount)
         var qHead = 0
@@ -1358,7 +1462,7 @@ private suspend fun generateCircleMask(
             val r = ((c shr 16) and 0xFF).toFloat()
             val g = ((c shr 8) and 0xFF).toFloat()
             val b = (c and 0xFF).toFloat()
-            if (colorDist(r, g, b, bgR, bgG, bgB) <= bgThreshold) {
+            if (colorDistSq(r, g, b, bgR, bgG, bgB) <= bgThresholdSq) {
                 isBg[idx] = true
                 queue[qTail++] = idx
             }
@@ -1386,8 +1490,8 @@ private suspend fun generateCircleMask(
                 val ng = ((nc shr 8) and 0xFF).toFloat()
                 val nb = (nc and 0xFF).toFloat()
 
-                if (colorDist(nr, ng, nb, bgR, bgG, bgB) <= bgThreshold &&
-                    colorDist(nr, ng, nb, cr, cg, cb) <= localStepThreshold
+                if (colorDistSq(nr, ng, nb, bgR, bgG, bgB) <= bgThresholdSq &&
+                    colorDistSq(nr, ng, nb, cr, cg, cb) <= localStepThresholdSq
                 ) {
                     isBg[nIdx] = true
                     queue[qTail++] = nIdx
@@ -1395,8 +1499,7 @@ private suspend fun generateCircleMask(
             }
         }
 
-        // 5. Write final foreground mask with 1px soft edge anti-aliasing
-        val outPixels = IntArray(total)
+        // 5. Write final foreground mask with 1px soft edge anti-aliasing (reuse photoPixels buffer)
         for (y in minY..maxY) {
             val row = y * w
             for (x in minX..maxX) {
@@ -1413,11 +1516,24 @@ private suspend fun generateCircleMask(
                         2 -> 150
                         else -> 90
                     }
-                    outPixels[idx] = (alpha shl 24) or 0x00FFFFFF
+                    photoPixels[idx] = (alpha shl 24) or 0x00FFFFFF
+                } else {
+                    photoPixels[idx] = 0
                 }
             }
         }
-        regionMask.setPixels(outPixels, 0, w, 0, 0, w, h)
+        // Clear outside bounding box before writing reused buffer
+        for (y in 0 until h) {
+            if (y in minY..maxY) {
+                val row = y * w
+                for (x in 0 until minX) photoPixels[row + x] = 0
+                for (x in (maxX + 1) until w) photoPixels[row + x] = 0
+            } else {
+                val row = y * w
+                for (x in 0 until w) photoPixels[row + x] = 0
+            }
+        }
+        regionMask.setPixels(photoPixels, 0, w, 0, 0, w, h)
         regionMask
     } finally {
         if (workingPhoto !== original && !workingPhoto.isRecycled) {
@@ -1426,9 +1542,39 @@ private suspend fun generateCircleMask(
     }
 }
 
-private fun colorDist(r1: Float, g1: Float, b1: Float, r2: Float, g2: Float, b2: Float): Float {
+private fun decodeCappedForEditor(path: String, maxDim: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    val srcW = bounds.outWidth
+    val srcH = bounds.outHeight
+    if (srcW <= 0 || srcH <= 0) return null
+    var sample = 1
+    while (kotlin.math.max(srcW / sample, srcH / sample) > maxDim * 2) {
+        sample *= 2
+    }
+    val decoded = BitmapFactory.decodeFile(
+        path,
+        BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+    ) ?: return null
+    val curMax = kotlin.math.max(decoded.width, decoded.height)
+    if (curMax <= maxDim) return decoded
+    val scale = maxDim.toFloat() / curMax.toFloat()
+    val scaled = Bitmap.createScaledBitmap(
+        decoded,
+        (decoded.width * scale).roundToInt().coerceAtLeast(1),
+        (decoded.height * scale).roundToInt().coerceAtLeast(1),
+        true
+    )
+    if (scaled !== decoded) decoded.recycle()
+    return scaled
+}
+
+private fun colorDistSq(r1: Float, g1: Float, b1: Float, r2: Float, g2: Float, b2: Float): Float {
     val dr = r1 - r2
     val dg = g1 - g2
     val db = b1 - b2
-    return kotlin.math.sqrt(dr * dr + dg * dg + db * db)
+    return dr * dr + dg * dg + db * db
 }

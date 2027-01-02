@@ -436,7 +436,8 @@ fun WallpaperPreview(
                 }
             } else {
                 when {
-                    showFrame -> (widthPx * config.photoScale.coerceIn(1f, 1.5f)).roundToInt()
+                    // Fixed cap independent of live photoScale so pinch-zoom/sliders never trigger Coil re-decodes.
+                    showFrame -> (widthPx * 1.5f).roundToInt()
                         .coerceIn(480, (screenWidthPx * 1.5f).roundToInt())
                     widthPx >= 500f -> (widthPx * 1.15f).roundToInt()
                         .coerceIn(480, screenWidthPx)
@@ -449,27 +450,27 @@ fun WallpaperPreview(
                 .coerceAtLeast(100)
 
             // Layer 1: Background Image or Placeholder
+            val hasInpaintedFile by produceState(
+                initialValue = false,
+                key1 = data.inpaintedBackgroundPath
+            ) {
+                value = withContext(Dispatchers.IO) {
+                    !data.inpaintedBackgroundPath.isNullOrBlank() && File(data.inpaintedBackgroundPath).exists()
+                }
+            }
             val resolvedBgPath = if (
                 hasSubjectLayer &&
                 config.parallaxEnabled &&
                 allowCompactGyro &&
-                !data.inpaintedBackgroundPath.isNullOrBlank() &&
-                File(data.inpaintedBackgroundPath).exists()
+                hasInpaintedFile &&
+                !data.inpaintedBackgroundPath.isNullOrBlank()
             ) {
                 data.inpaintedBackgroundPath
             } else {
                 data.originalImagePath
             }
+            val recycleHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
             if (hasOriginalFile && resolvedBgPath != null) {
-                val bgRequest = remember(resolvedBgPath, coilTargetWidthPx, coilTargetHeightPx, isLowEndPreview, showFrame, config.liquidGlassClockEnabled) {
-                    ImageRequest.Builder(context)
-                        .data(File(resolvedBgPath))
-                        .size(coilTargetWidthPx, coilTargetHeightPx)
-                        .allowRgb565(isLowEndPreview || (!showFrame && !config.liquidGlassClockEnabled))
-                        .crossfade(false)
-                        .build()
-                }
-                val bgPainter = rememberAsyncImagePainter(bgRequest)
                 val enableReliefPreview = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     !isLowEndPreview &&
                     gyroPreviewActive &&
@@ -479,21 +480,70 @@ fun WallpaperPreview(
                     mutableStateOf<Triple<Bitmap, Bitmap, Bitmap?>?>(null)
                 }
                 val reliefRenderer = remember { DepthParallaxRenderer() }
-                DisposableEffect(Unit) {
-                    onDispose { reliefRenderer.release() }
+                val reliefAspectH = (coilTargetWidthPx * (heightPx / widthPx.coerceAtLeast(1f)))
+                    .roundToInt()
+                    .coerceAtLeast(100)
+                val reliefToneFilter = remember(config.timeOfDayToneEnabled, previewTonePreset) {
+                    if (config.timeOfDayToneEnabled) {
+                        android.graphics.ColorMatrixColorFilter(
+                            ClockGlassRenderer.buildTimeOfDayColorMatrix(previewTonePreset)
+                        )
+                    } else null
                 }
-                LaunchedEffect(resolvedBgPath, data.depthMapPath, enableReliefPreview, coilTargetWidthPx) {
-                    if (!enableReliefPreview || data.depthMapPath == null) {
+                fun recycleTripleLater(t: Triple<Bitmap, Bitmap, Bitmap?>?) {
+                    if (t == null) return
+                    recycleHandler.postDelayed({
+                        if (!t.first.isRecycled) t.first.recycle()
+                        if (!t.second.isRecycled) t.second.recycle()
+                        t.third?.takeIf { !it.isRecycled }?.recycle()
+                    }, 500L)
+                }
+                DisposableEffect(resolvedBgPath, data.depthMapPath, enableReliefPreview) {
+                    onDispose {
+                        reliefRenderer.release()
+                        val old = reliefBitmaps
                         reliefBitmaps = null
+                        recycleTripleLater(old)
+                    }
+                }
+                LaunchedEffect(resolvedBgPath, data.depthMapPath, enableReliefPreview, coilTargetWidthPx, reliefAspectH) {
+                    val depthPath = data.depthMapPath
+                    if (!enableReliefPreview || depthPath.isNullOrBlank()) {
+                        reliefRenderer.release()
+                        val old = reliefBitmaps
+                        reliefBitmaps = null
+                        recycleTripleLater(old)
                         return@LaunchedEffect
                     }
-                    val triple = withContext(Dispatchers.IO) {
-                        val b = BitmapLoader.loadOptimizedBitmap(resolvedBgPath, coilTargetWidthPx, (coilTargetWidthPx * 1.8f).roundToInt())
-                        val d = BitmapLoader.loadOptimizedBitmap(data.depthMapPath, 518, 920)
-                        val blur = b?.let { DepthParallaxRenderer.createQuarterResBlur(it) }
-                        if (b != null && d != null) Triple(b, d, blur) else null
+                    var loadedTriple: Triple<Bitmap, Bitmap, Bitmap?>? = null
+                    var assigned = false
+                    try {
+                        loadedTriple = withContext(Dispatchers.IO) {
+                            val b = BitmapLoader.loadOptimizedBitmap(resolvedBgPath, coilTargetWidthPx, reliefAspectH)
+                            val d = BitmapLoader.loadOptimizedBitmap(depthPath, 518, 920)
+                            if (b != null && d != null) {
+                                val blur = DepthParallaxRenderer.createQuarterResBlur(b)
+                                Triple(b, d, blur)
+                            } else {
+                                b?.takeIf { !it.isRecycled }?.recycle()
+                                d?.takeIf { !it.isRecycled }?.recycle()
+                                null
+                            }
+                        }
+                        reliefRenderer.release()
+                        val prev = reliefBitmaps
+                        reliefBitmaps = loadedTriple
+                        assigned = true
+                        if (prev != null && prev !== loadedTriple) {
+                            recycleTripleLater(prev)
+                        }
+                    } finally {
+                        if (!assigned && loadedTriple != null) {
+                            if (!loadedTriple.first.isRecycled) loadedTriple.first.recycle()
+                            if (!loadedTriple.second.isRecycled) loadedTriple.second.recycle()
+                            loadedTriple.third?.takeIf { !it.isRecycled }?.recycle()
+                        }
                     }
-                    reliefBitmaps = triple
                 }
 
                 val loadedRelief = reliefBitmaps
@@ -510,7 +560,7 @@ fun WallpaperPreview(
                             shiftYNorm = (pShiftY * 0.4f / size.height.coerceAtLeast(1f)),
                             depthScale = 0.9f,
                             highQuality = true,
-                            colorFilter = null,
+                            colorFilter = reliefToneFilter,
                             alpha = 255,
                             blurBitmap = reliefBlur,
                             dofStrength = config.depthOfFieldStrength,
@@ -521,6 +571,15 @@ fun WallpaperPreview(
                         }
                     }
                 } else {
+                    val bgRequest = remember(resolvedBgPath, coilTargetWidthPx, coilTargetHeightPx, isLowEndPreview, showFrame, config.liquidGlassClockEnabled) {
+                        ImageRequest.Builder(context)
+                            .data(File(resolvedBgPath))
+                            .size(coilTargetWidthPx, coilTargetHeightPx)
+                            .allowRgb565(isLowEndPreview || (!showFrame && !config.liquidGlassClockEnabled))
+                            .crossfade(false)
+                            .build()
+                    }
+                    val bgPainter = rememberAsyncImagePainter(bgRequest)
                     Image(
                         painter = bgPainter,
                         contentDescription = "Wallpaper background",
@@ -575,28 +634,42 @@ fun WallpaperPreview(
                 }
             }
 
-            val bgForClock by produceState<Bitmap?>(
+                val roundedW = ((widthPx / 32f).roundToInt() * 32).coerceAtLeast(160)
+                val roundedH = ((heightPx / 32f).roundToInt() * 32).coerceAtLeast(320)
+                val bgForClock by produceState<Bitmap?>(
                 initialValue = null,
                 key1 = data.originalImagePath,
                 key2 = config.liquidGlassClockEnabled,
-                key3 = widthPx to heightPx
+                key3 = roundedW to roundedH
             ) {
-                value = if (data.originalImagePath != null &&
+                var loaded: Bitmap? = null
+                if (data.originalImagePath != null &&
                     config.liquidGlassClockEnabled &&
                     widthPx > 1f &&
                     heightPx > 1f
                 ) {
-                    val sampleW = if (showFrame) widthPx.roundToInt() else (widthPx * 0.5f).roundToInt().coerceAtLeast(160)
-                    val sampleH = if (showFrame) heightPx.roundToInt() else (heightPx * 0.5f).roundToInt().coerceAtLeast(320)
-                    withContext(Dispatchers.IO) {
+                    val sampleW = if (showFrame) roundedW else (roundedW * 0.5f).roundToInt().coerceAtLeast(160)
+                    val sampleH = if (showFrame) roundedH else (roundedH * 0.5f).roundToInt().coerceAtLeast(320)
+                    loaded = withContext(Dispatchers.IO) {
                         BitmapLoader.loadOptimizedBitmap(
                             data.originalImagePath,
                             sampleW,
                             sampleH
                         )
                     }
+                    value = loaded
                 } else {
-                    null
+                    value = null
+                }
+                awaitDispose {
+                    value = null
+                    val old = loaded
+                    if (old != null && !old.isRecycled) {
+                        recycleHandler.postDelayed(
+                            { if (!old.isRecycled) old.recycle() },
+                            500L
+                        )
+                    }
                 }
             }
 
@@ -669,14 +742,48 @@ fun WallpaperPreview(
             }
 
             // Layer 2b: Custom Stickers (behind foreground subject)
-            val stickerBitmapMap = remember(config.stickers.map { it.imagePath }.distinct()) {
-                val map = mutableMapOf<String, Bitmap>()
-                config.stickers.forEach { item ->
-                    if (!map.containsKey(item.imagePath) && File(item.imagePath).exists()) {
-                        BitmapFactory.decodeFile(item.imagePath)?.let { map[item.imagePath] = it }
+            val stickerPaths = remember(config.stickers) {
+                config.stickers.map { it.imagePath }.distinct()
+            }
+            val stickerBitmapMap by produceState<Map<String, Bitmap>>(
+                initialValue = emptyMap(),
+                key1 = stickerPaths
+            ) {
+                val loadedMap = if (stickerPaths.isEmpty()) {
+                    emptyMap()
+                } else {
+                    withContext(Dispatchers.IO) {
+                        val map = mutableMapOf<String, Bitmap>()
+                        stickerPaths.forEach { path ->
+                            val file = File(path)
+                            if (file.exists()) {
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(path, bounds)
+                                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                                    var sample = 1
+                                    while (bounds.outWidth / sample > 768 || bounds.outHeight / sample > 768) {
+                                        sample *= 2
+                                    }
+                                    BitmapFactory.decodeFile(
+                                        path,
+                                        BitmapFactory.Options().apply { inSampleSize = sample }
+                                    )?.let { map[path] = it }
+                                }
+                            }
+                        }
+                        map
                     }
                 }
-                map
+                value = loadedMap
+                awaitDispose {
+                    value = emptyMap()
+                    if (loadedMap.isNotEmpty()) {
+                        val toRecycle = loadedMap.values.toList()
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            toRecycle.forEach { if (!it.isRecycled) it.recycle() }
+                        }, 500L)
+                    }
+                }
             }
             if (config.stickers.any { it.layer == "behind_subject" }) {
                 Canvas(
@@ -992,9 +1099,29 @@ fun renderProjectThumbnail(
         (width.toFloat() / getRealScreenAspectRatio(context)).roundToInt().coerceAtLeast(1)
     }
 
+    val decodeSampled: (String, Int, Int) -> Bitmap? = { path, maxW, maxH ->
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null
+            else {
+                var sample = 1
+                while (bounds.outWidth / sample > maxW * 2 || bounds.outHeight / sample > maxH * 2) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     val bgPath = data.originalImagePath
     val bgForClock: Bitmap? = if (bgPath != null && File(bgPath).exists()) {
-        val bg = BitmapFactory.decodeFile(bgPath)
+        val bg = decodeSampled(bgPath, width, resolvedHeight)
         if (bg != null) {
             val cropped = Bitmap.createBitmap(width, resolvedHeight, Bitmap.Config.ARGB_8888)
             val c = android.graphics.Canvas(cropped)
@@ -1004,11 +1131,12 @@ fun renderProjectThumbnail(
             cropped
         } else null
     } else null
+    val filterPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
 
     val drawLayers: (android.graphics.Canvas) -> Unit = { canvas ->
         canvas.drawColor(android.graphics.Color.parseColor("#121212"))
         if (bgForClock != null) {
-            canvas.drawBitmap(bgForClock, 0f, 0f, null)
+            canvas.drawBitmap(bgForClock, 0f, 0f, filterPaint)
         }
 
         val density = context.resources.displayMetrics.density
@@ -1026,37 +1154,43 @@ fun renderProjectThumbnail(
             pass = if (config.depthEnabled && config.depthMode != "Standard") ClockDrawPass.BACK_ONLY else ClockDrawPass.ALL
         )
         val thumbStickerCache = mutableMapOf<String, Bitmap>()
-        fun resolveThumbSticker(path: String): Bitmap? {
-            thumbStickerCache[path]?.let { return it }
-            if (!File(path).exists()) return null
-            return BitmapFactory.decodeFile(path)?.also { thumbStickerCache[path] = it }
-        }
-        ClockGlassRenderer.drawStickersLayer(canvas, width, resolvedHeight, config.stickers, "behind_subject", ::resolveThumbSticker)
-
-        val fgPath = data.foregroundImagePath
-        if (config.depthEnabled && fgPath != null && File(fgPath).exists()) {
-            val fg = BitmapFactory.decodeFile(fgPath)
-            if (fg != null) {
-                drawCenterCrop(canvas, fg, width, resolvedHeight, config.photoScale, config.photoOffsetX, config.photoOffsetY)
-                fg.recycle()
+        try {
+            fun resolveThumbSticker(path: String): Bitmap? {
+                thumbStickerCache[path]?.let { return it }
+                if (!File(path).exists()) return null
+                return decodeSampled(path, width, resolvedHeight)?.also { thumbStickerCache[path] = it }
             }
-        }
-        if (config.depthEnabled && config.depthMode != "Standard") {
-            ClockGlassRenderer.drawClockLayer(
-                canvas = canvas,
-                canvasWidth = width,
-                canvasHeight = resolvedHeight,
-                density = density,
-                timeText = thumbTime,
-                config = config,
-                typeface = thumbTypeface,
-                backgroundBitmap = bgForClock,
-                pass = ClockDrawPass.FRONT_ONLY
-            )
-        }
+            ClockGlassRenderer.drawStickersLayer(canvas, width, resolvedHeight, config.stickers, "behind_subject", ::resolveThumbSticker)
 
-        ClockGlassRenderer.drawStickersLayer(canvas, width, resolvedHeight, config.stickers, "in_front", ::resolveThumbSticker)
-        thumbStickerCache.values.forEach { if (!it.isRecycled) it.recycle() }
+            val fgPath = data.foregroundImagePath
+            if (config.depthEnabled && fgPath != null && File(fgPath).exists()) {
+                val fg = decodeSampled(fgPath, width, resolvedHeight)
+                if (fg != null) {
+                    try {
+                        drawCenterCrop(canvas, fg, width, resolvedHeight, config.photoScale, config.photoOffsetX, config.photoOffsetY)
+                    } finally {
+                        if (!fg.isRecycled) fg.recycle()
+                    }
+                }
+            }
+            if (config.depthEnabled && config.depthMode != "Standard") {
+                ClockGlassRenderer.drawClockLayer(
+                    canvas = canvas,
+                    canvasWidth = width,
+                    canvasHeight = resolvedHeight,
+                    density = density,
+                    timeText = thumbTime,
+                    config = config,
+                    typeface = thumbTypeface,
+                    backgroundBitmap = bgForClock,
+                    pass = ClockDrawPass.FRONT_ONLY
+                )
+            }
+
+            ClockGlassRenderer.drawStickersLayer(canvas, width, resolvedHeight, config.stickers, "in_front", ::resolveThumbSticker)
+        } finally {
+            thumbStickerCache.values.forEach { if (!it.isRecycled) it.recycle() }
+        }
 
         if (config.showDate) {
             val dateText = formatPreviewDate(config.dateFormat, config.dateAllCaps, config.dateLocale)
@@ -1093,16 +1227,17 @@ fun renderProjectThumbnail(
         }
     }
 
-    val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.liquidGlassClockEnabled) {
-        renderHardwareBitmap(width, resolvedHeight, drawLayers)
-    } else {
-        null
-    } ?: Bitmap.createBitmap(width, resolvedHeight, Bitmap.Config.ARGB_8888).also { bmp ->
-        drawLayers(android.graphics.Canvas(bmp))
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && config.liquidGlassClockEnabled) {
+            renderHardwareBitmap(width, resolvedHeight, drawLayers)
+        } else {
+            null
+        } ?: Bitmap.createBitmap(width, resolvedHeight, Bitmap.Config.ARGB_8888).also { bmp ->
+            drawLayers(android.graphics.Canvas(bmp))
+        }
+    } finally {
+        bgForClock?.let { if (!it.isRecycled) it.recycle() }
     }
-
-    bgForClock?.recycle()
-    return result
 }
 
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
@@ -1249,7 +1384,7 @@ private fun rememberGyroParallaxOffset(enabled: Boolean): Pair<Float, Float> {
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val now = System.currentTimeMillis()
+                val now = android.os.SystemClock.elapsedRealtime()
                 if (now - lastUpdateMs < 24L) return
                 lastUpdateMs = now
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
@@ -1267,8 +1402,12 @@ private fun rememberGyroParallaxOffset(enabled: Boolean): Pair<Float, Float> {
                 val maxAngle = 0.35f
                 val targetX = ((roll - baseRoll) / maxAngle).coerceIn(-1f, 1f)
                 val targetY = ((pitch - basePitch) / maxAngle).coerceIn(-1f, 1f)
-                tiltX += (targetX - tiltX) * 0.25f
-                tiltY += (targetY - tiltY) * 0.25f
+                val nextX = tiltX + (targetX - tiltX) * 0.25f
+                val nextY = tiltY + (targetY - tiltY) * 0.25f
+                if (kotlin.math.abs(nextX - tiltX) + kotlin.math.abs(nextY - tiltY) > 0.004f) {
+                    tiltX = nextX
+                    tiltY = nextY
+                }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

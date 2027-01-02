@@ -227,10 +227,15 @@ fun StudioScreen(
     }
     var initialData by remember { mutableStateOf(wallpaperData) }
     var initialConfig by remember { mutableStateOf(wallpaperConfig) }
+    val savedConfig = remember(savedProjectRecord?.configJson) {
+        savedProjectRecord?.config
+    }
     val hasUnsavedChanges = savedProjectRecord?.let { saved ->
         wallpaperData.originalImagePath != saved.originalImagePath ||
             wallpaperData.foregroundImagePath != saved.foregroundImagePath ||
-            WallpaperProject.encodeConfig(wallpaperConfig) != saved.configJson
+            wallpaperData.inpaintedBackgroundPath != saved.inpaintedBackgroundPath ||
+            wallpaperData.depthMapPath != saved.depthMapPath ||
+            wallpaperConfig != savedConfig
     } ?: (wallpaperData != initialData || wallpaperConfig != initialConfig)
     val backdrop = rememberLayerBackdrop()
     val tabScrollState = rememberScrollState()
@@ -469,15 +474,23 @@ fun StudioScreen(
                     modifiedAtMillis = System.currentTimeMillis(),
                     originalImagePath = wallpaperData.originalImagePath,
                     foregroundImagePath = wallpaperData.foregroundImagePath,
+                    inpaintedBackgroundPath = wallpaperData.inpaintedBackgroundPath,
+                    depthMapPath = wallpaperData.depthMapPath,
                     configJson = WallpaperProject.encodeConfig(wallpaperConfig)
                 )
-                scope.launch {
-                    try {
-                        repo.saveProject(updated)
-                        onProjectSaved()
-                    } catch (_: Exception) {
+                val isGeneratingNow = isLoading || isSaving
+                if (!isGeneratingNow) {
+                    isSaving = true
+                    scope.launch {
+                        try {
+                            repo.saveProject(updated)
+                            onProjectSaved()
+                        } catch (_: Exception) {
+                        } finally {
+                            isSaving = false
+                        }
+                        onBack()
                     }
-                    onBack()
                 }
                 return
             }
@@ -549,6 +562,8 @@ fun StudioScreen(
                     modifiedAtMillis = System.currentTimeMillis(),
                     originalImagePath = wallpaperData.originalImagePath,
                     foregroundImagePath = wallpaperData.foregroundImagePath,
+                    inpaintedBackgroundPath = wallpaperData.inpaintedBackgroundPath,
+                    depthMapPath = wallpaperData.depthMapPath,
                     configJson = WallpaperProject.encodeConfig(wallpaperConfig)
                 )
                 repo.saveProject(updated)
@@ -999,7 +1014,7 @@ fun StudioScreen(
                 ) {
                     // Top Nested Rounded Box: Silky Native Swipeable Liquid Glass Tab Bar
                     val activeBounds = tabBounds[selectedTabIndex] ?: (0f to 0f)
-                    val animatedPillX by animateFloatAsState(
+                    val pillXState = animateFloatAsState(
                         targetValue = activeBounds.first,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1007,7 +1022,7 @@ fun StudioScreen(
                         ),
                         label = "pillX"
                     )
-                    val animatedPillWidth by animateFloatAsState(
+                    val pillWidthState = animateFloatAsState(
                         targetValue = activeBounds.second,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1032,54 +1047,57 @@ fun StudioScreen(
                             )
                             .clip(innerShape)
                             .onPlaced { tabViewportWidthPx = it.size.width.toFloat() }
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        0f to Color.Transparent,
-                                        0.04f to Color.Black,
-                                        0.96f to Color.Black,
-                                        1f to Color.Transparent
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            0f to Color.Transparent,
+                                            0.04f to Color.Black,
+                                            0.96f to Color.Black,
+                                            1f to Color.Transparent
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
                                 .horizontalScroll(tabScrollState)
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            // Sliding Liquid Glass Active Pill
-                            if (animatedPillWidth > 0f) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(animatedPillX.roundToInt(), 0) }
-                                        .width(with(density) { animatedPillWidth.toDp() })
-                                        .height(34.dp)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.20f),
-                                                    Color.White.copy(alpha = 0.08f)
-                                                )
-                                            ),
-                                            RoundedCornerShape(15.dp)
-                                        )
-                                        .border(
-                                            width = 0.8.dp,
-                                            brush = Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.45f),
-                                                    Color.White.copy(alpha = 0.14f)
-                                                )
-                                            ),
-                                            shape = RoundedCornerShape(15.dp)
-                                        )
-                                )
-                            }
+                            // Sliding Liquid Glass Active Pill (deferred to layout/graphicsLayer)
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(pillXState.value.roundToInt(), 0) }
+                                    .width(with(density) { activeBounds.second.toDp() })
+                                    .height(34.dp)
+                                    .graphicsLayer {
+                                        val w = pillWidthState.value
+                                        alpha = if (w > 0f) 1f else 0f
+                                        scaleX = if (activeBounds.second > 0f) (w / activeBounds.second) else 1f
+                                    }
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.20f),
+                                                Color.White.copy(alpha = 0.08f)
+                                            )
+                                        ),
+                                        RoundedCornerShape(15.dp)
+                                    )
+                                    .border(
+                                        width = 0.8.dp,
+                                        brush = Brush.verticalGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.45f),
+                                                Color.White.copy(alpha = 0.14f)
+                                            )
+                                        ),
+                                        shape = RoundedCornerShape(15.dp)
+                                    )
+                            )
 
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1363,8 +1381,14 @@ fun StudioScreen(
                                     snackbarHostState.showSnackbar(resetDoneMsg)
                                 }
                             } else {
-                                FileManager.deleteImage(wallpaperData.originalImagePath)
-                                FileManager.deleteImage(wallpaperData.foregroundImagePath)
+                                val pathsToDelete = listOfNotNull(
+                                    wallpaperData.originalImagePath,
+                                    wallpaperData.sourceImagePath,
+                                    wallpaperData.foregroundImagePath,
+                                    wallpaperData.inpaintedBackgroundPath,
+                                    wallpaperData.depthMapPath
+                                ).distinct()
+                                pathsToDelete.forEach { FileManager.deleteImage(it) }
                                 onDataChanged(wallpaperData.clear())
                                 onConfigChanged(WallpaperConfig())
                                 isLoading = false
@@ -1397,7 +1421,7 @@ fun StudioScreen(
             },
             text = {
                 Text(
-                    "To prevent your device from pausing the live wallpaper clock in the background, allow Shift to run without battery restrictions.",
+                    "To prevent your device from pausing the live wallpaper clock in the background, allow Rift Walls to run without battery restrictions.",
                     color = AppColors.TextSecondary
                 )
             },
@@ -1406,7 +1430,6 @@ fun StudioScreen(
                     onClick = {
                         showBatteryOptDialog = false
                         BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
-                        launchWallpaperPicker()
                     }
                 ) {
                     Text("Allow", color = AppColors.AccentGold, fontWeight = FontWeight.Bold)
@@ -1433,15 +1456,19 @@ fun StudioScreen(
                     loadingText = "Applying wallpaper..."
                     val activeId = savedProjectId
                     if (activeId != null) {
-                        val prev = repo.getAllProjects().find { it.id == activeId } ?: savedProjectRecord
+                        val prev = repo.getProject(activeId) ?: savedProjectRecord
                         if (prev != null) {
                             val encodedConfig = WallpaperProject.encodeConfig(wallpaperConfig)
+                            val thumbMissing = withContext(Dispatchers.IO) {
+                                prev.thumbnailPath.isNullOrBlank() || !File(prev.thumbnailPath).exists()
+                            }
                             val needsUpdate =
                                 wallpaperData.originalImagePath != prev.originalImagePath ||
                                     wallpaperData.foregroundImagePath != prev.foregroundImagePath ||
+                                    wallpaperData.inpaintedBackgroundPath != prev.inpaintedBackgroundPath ||
+                                    wallpaperData.depthMapPath != prev.depthMapPath ||
                                     encodedConfig != prev.configJson ||
-                                    prev.thumbnailPath.isNullOrBlank() ||
-                                    !File(prev.thumbnailPath).exists()
+                                    thumbMissing
                             if (needsUpdate) {
                                 val thumbPath = withContext(Dispatchers.Default) {
                                     val bmp = renderProjectThumbnail(context, wallpaperData, wallpaperConfig)
@@ -1457,6 +1484,8 @@ fun StudioScreen(
                                     isActive = true,
                                     originalImagePath = wallpaperData.originalImagePath,
                                     foregroundImagePath = wallpaperData.foregroundImagePath,
+                                    inpaintedBackgroundPath = wallpaperData.inpaintedBackgroundPath,
+                                    depthMapPath = wallpaperData.depthMapPath,
                                     configJson = encodedConfig
                                 )
                                 repo.saveProject(updatedProject)
@@ -2680,87 +2709,6 @@ private fun DateAndStyleTabContent(
                 scrollable = false
             )
         }
-    }
-}
-
-@Composable
-private fun TransformTabContent(
-    config: WallpaperConfig,
-    isEnabled: Boolean,
-    onConfigChanged: (WallpaperConfig) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-    ) {
-        DepthSliderRow(
-            label = stringResource(R.string.label_rotation),
-            valueText = "${config.rotation.roundToInt()}\u00B0",
-            value = config.rotation,
-            min = -180f,
-            max = 180f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(rotation = it)) },
-            onReset = { onConfigChanged(config.copy(rotation = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_stretch),
-            valueText = String.format("%.2f", config.stretch),
-            value = config.stretch,
-            min = 0.5f,
-            max = 2.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(stretch = it)) },
-            onReset = { onConfigChanged(config.copy(stretch = 1f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_h_skew),
-            valueText = String.format("%.2f", config.horizontalSkew),
-            value = config.horizontalSkew,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(horizontalSkew = it)) },
-            onReset = { onConfigChanged(config.copy(horizontalSkew = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_v_skew),
-            valueText = String.format("%.2f", config.verticalSkew),
-            value = config.verticalSkew,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(verticalSkew = it)) },
-            onReset = { onConfigChanged(config.copy(verticalSkew = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_bottom_skew),
-            valueText = String.format("%.2f", config.bottomSkewH),
-            value = config.bottomSkewH,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(bottomSkewH = it)) },
-            onReset = { onConfigChanged(config.copy(bottomSkewH = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_left_skew),
-            valueText = String.format("%.2f", config.leftSkew),
-            value = config.leftSkew,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(leftSkew = it)) },
-            onReset = { onConfigChanged(config.copy(leftSkew = 0f)) }
-        )
-        if (!isEnabled) UnlockControlsHint()
     }
 }
 

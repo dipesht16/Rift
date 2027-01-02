@@ -29,6 +29,11 @@ class DepthParallaxRenderer {
     private var midShader: Any? = null
     private var highShader: Any? = null
     private var shaderInitFailed: Boolean = false
+    private var lastMidBoundKey: Int = 0
+    private var lastHighBoundKey: Int = 0
+    private var lastDof: Float = -1f
+    private var lastLight: Float = -1f
+    private var lastDepthScale: Float = -1f
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     fun drawReliefBackground(
@@ -57,6 +62,22 @@ class DepthParallaxRenderer {
         val h = destRect.height()
         if (w <= 1f || h <= 1f) return false
 
+        val effectiveDof = if (safeBlur != null && highQuality) dofStrength.coerceIn(0f, 1f) else 0f
+        val effectiveLight = if (highQuality) depthLightStrength.coerceIn(0f, 1f) else 0f
+        if (kotlin.math.abs(shiftXNorm) < 1e-4f &&
+            kotlin.math.abs(shiftYNorm) < 1e-4f &&
+            effectiveDof <= 0.005f &&
+            effectiveLight <= 0.005f
+        ) {
+            paint.shader = null
+            paint.colorFilter = colorFilter
+            paint.alpha = alpha.coerceIn(0, 255)
+            canvas.drawBitmap(bgBitmap, null, destRect, paint)
+            paint.colorFilter = null
+            paint.alpha = 255
+            return true
+        }
+
         return try {
             drawApi33(
                 canvas = canvas,
@@ -70,11 +91,10 @@ class DepthParallaxRenderer {
                 highQuality = highQuality,
                 colorFilter = colorFilter,
                 alpha = alpha,
-                dofStrength = if (safeBlur != null && highQuality) dofStrength.coerceIn(0f, 1f) else 0f,
-                depthLightStrength = if (highQuality) depthLightStrength.coerceIn(0f, 1f) else 0f
+                dofStrength = effectiveDof,
+                depthLightStrength = effectiveLight
             )
         } catch (_: Throwable) {
-            shaderInitFailed = true
             false
         }
     }
@@ -95,38 +115,73 @@ class DepthParallaxRenderer {
         dofStrength: Float,
         depthLightStrength: Float
     ): Boolean {
+        var inputsDirty = false
         if (cachedBg !== bgBitmap || bgShader == null) {
             cachedBg = bgBitmap
             bgShader = BitmapShader(bgBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            inputsDirty = true
         }
         if (cachedDepth !== depthBitmap || depthShader == null) {
             cachedDepth = depthBitmap
             depthShader = BitmapShader(depthBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            inputsDirty = true
         }
         val effectiveBlurBmp = blurBitmap ?: bgBitmap
         if (cachedBlur !== effectiveBlurBmp || blurShader == null) {
             cachedBlur = effectiveBlurBmp
-            blurShader = BitmapShader(effectiveBlurBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            blurShader = if (effectiveBlurBmp === bgBitmap) {
+                bgShader
+            } else {
+                BitmapShader(effectiveBlurBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            }
+            inputsDirty = true
         }
 
+        val isNewShader: Boolean
         val shader = if (highQuality) {
-            (highShader as? RuntimeShader) ?: RuntimeShader(buildAgslSource(10)).also { highShader = it }
+            val existing = highShader as? RuntimeShader
+            isNewShader = existing == null
+            existing ?: RuntimeShader(buildAgslSource(10)).also { highShader = it }
         } else {
-            (midShader as? RuntimeShader) ?: RuntimeShader(buildAgslSource(6)).also { midShader = it }
+            val existing = midShader as? RuntimeShader
+            isNewShader = existing == null
+            existing ?: RuntimeShader(buildAgslSource(6)).also { midShader = it }
         }
 
-        shader.setInputShader("uColor", bgShader!!)
-        shader.setInputShader("uDepth", depthShader!!)
-        shader.setInputShader("uBlur", blurShader!!)
-        shader.setFloatUniform("uViewOrigin", destRect.left, destRect.top)
-        shader.setFloatUniform("uViewSize", destRect.width(), destRect.height())
-        shader.setFloatUniform("uColorSize", bgBitmap.width.toFloat(), bgBitmap.height.toFloat())
-        shader.setFloatUniform("uDepthSize", depthBitmap.width.toFloat(), depthBitmap.height.toFloat())
-        shader.setFloatUniform("uBlurSize", effectiveBlurBmp.width.toFloat(), effectiveBlurBmp.height.toFloat())
+        var boundKey = System.identityHashCode(bgShader)
+        boundKey = 31 * boundKey + System.identityHashCode(depthShader)
+        boundKey = 31 * boundKey + System.identityHashCode(blurShader)
+        boundKey = 31 * boundKey + destRect.left.toRawBits()
+        boundKey = 31 * boundKey + destRect.top.toRawBits()
+        boundKey = 31 * boundKey + destRect.width().toRawBits()
+        boundKey = 31 * boundKey + destRect.height().toRawBits()
+        val lastKey = if (highQuality) lastHighBoundKey else lastMidBoundKey
+
+        if (isNewShader || inputsDirty || boundKey != lastKey) {
+            shader.setInputShader("uColor", bgShader!!)
+            shader.setInputShader("uDepth", depthShader!!)
+            shader.setInputShader("uBlur", blurShader!!)
+            shader.setFloatUniform("uViewOrigin", destRect.left, destRect.top)
+            shader.setFloatUniform("uViewSize", destRect.width(), destRect.height())
+            shader.setFloatUniform("uColorSize", bgBitmap.width.toFloat(), bgBitmap.height.toFloat())
+            shader.setFloatUniform("uDepthSize", depthBitmap.width.toFloat(), depthBitmap.height.toFloat())
+            shader.setFloatUniform("uBlurSize", effectiveBlurBmp.width.toFloat(), effectiveBlurBmp.height.toFloat())
+            if (highQuality) lastHighBoundKey = boundKey else lastMidBoundKey = boundKey
+        }
         shader.setFloatUniform("uShift", shiftXNorm, shiftYNorm)
-        shader.setFloatUniform("uDepthScale", depthScale.coerceIn(0f, 1.5f))
-        shader.setFloatUniform("uDofStrength", dofStrength)
-        shader.setFloatUniform("uDepthLightStrength", depthLightStrength)
+        val clampedScale = depthScale.coerceIn(0f, 1.5f)
+        if (isNewShader || clampedScale != lastDepthScale) {
+            shader.setFloatUniform("uDepthScale", clampedScale)
+            lastDepthScale = clampedScale
+        }
+        if (isNewShader || dofStrength != lastDof) {
+            shader.setFloatUniform("uDofStrength", dofStrength)
+            lastDof = dofStrength
+        }
+        if (isNewShader || depthLightStrength != lastLight) {
+            shader.setFloatUniform("uDepthLightStrength", depthLightStrength)
+            lastLight = depthLightStrength
+        }
 
         paint.shader = shader
         paint.colorFilter = colorFilter
@@ -147,6 +202,11 @@ class DepthParallaxRenderer {
         blurShader = null
         midShader = null
         highShader = null
+        lastMidBoundKey = 0
+        lastHighBoundKey = 0
+        lastDof = -1f
+        lastLight = -1f
+        lastDepthScale = -1f
     }
 
     private fun buildAgslSource(steps: Int): String = """

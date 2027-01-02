@@ -2,7 +2,6 @@ package com.dipesht16.riftwalls.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,18 +21,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -41,16 +42,34 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.rememberAsyncImagePainter
-import com.dipesht16.riftwalls.data.model.WallpaperData
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.dipesht16.riftwalls.data.model.WallpaperProject
 import com.dipesht16.riftwalls.ui.theme.AppColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+
+private val PROJECT_CARD_SHAPE = RoundedCornerShape(18.dp)
+private val PROJECT_MENU_BG_BRUSH = Brush.radialGradient(
+    colors = listOf(
+        Color(0xFF1A1B20).copy(alpha = 0.58f),
+        Color(0xFF2C2E35).copy(alpha = 0.42f),
+        Color.White.copy(alpha = 0.16f)
+    )
+)
+private val PROJECT_MENU_BORDER_BRUSH = Brush.linearGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.88f),
+        Color.White.copy(alpha = 0.20f),
+        Color.White.copy(alpha = 0.15f),
+        Color.White.copy(alpha = 0.72f)
+    )
+)
 
 @Composable
 fun ProjectCard(
     project: WallpaperProject,
-    index: Int,
     onTap: () -> Unit,
     onOpenMenu: (Offset) -> Unit,
     modifier: Modifier = Modifier
@@ -58,22 +77,29 @@ fun ProjectCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
-    var anchorBottomRight by remember { mutableStateOf(Offset.Zero) }
+    val menuCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var menuPop by remember { mutableStateOf(false) }
-    val menuScale by animateFloatAsState(
+    val menuScaleState = animateFloatAsState(
         targetValue = if (menuPop) 1.25f else 1f,
         animationSpec = spring(dampingRatio = 0.45f, stiffness = 520f),
         finishedListener = { menuPop = false },
         label = "projectMenuPopScale"
     )
 
-    val shape = RoundedCornerShape(18.dp)
-    val wpData = remember(project.originalImagePath, project.foregroundImagePath) {
-        WallpaperData(
-            originalImagePath = project.originalImagePath,
-            sourceImagePath = project.originalImagePath,
-            foregroundImagePath = project.foregroundImagePath
-        )
+    val resolvedCardImage by produceState<File?>(
+        initialValue = null,
+        key1 = project.thumbnailPath,
+        key2 = project.originalImagePath
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val thumb = project.thumbnailPath?.takeIf { it.isNotBlank() }?.let(::File)
+            if (thumb != null && thumb.exists() && thumb.length() > 0L) {
+                thumb
+            } else {
+                val orig = project.originalImagePath?.takeIf { it.isNotBlank() }?.let(::File)
+                orig?.takeIf { it.exists() && it.length() > 0L }
+            }
+        }
     }
 
     Box(
@@ -84,46 +110,45 @@ fun ProjectCard(
                 if (project.isActive) {
                     Modifier.shadow(
                         elevation = 12.dp,
-                        shape = shape,
+                        shape = PROJECT_CARD_SHAPE,
                         ambientColor = AppColors.AccentGold.copy(alpha = 0.25f),
                         spotColor = AppColors.AccentGold.copy(alpha = 0.25f)
                     )
                 } else Modifier
             )
-            .liquidGlass(shape = shape, isSelected = project.isActive)
-            .clip(shape)
+            .liquidGlass(shape = PROJECT_CARD_SHAPE, isSelected = project.isActive)
+            .clip(PROJECT_CARD_SHAPE)
             .clickable { onTap() }
     ) {
-        if (project.originalImagePath != null && File(project.originalImagePath).exists()) {
-            WallpaperPreview(
-                data = wpData,
-                config = project.config,
-                showFrame = false,
+        val imageFile = resolvedCardImage
+        if (imageFile != null) {
+            val imageRequest = remember(imageFile, context) {
+                ImageRequest.Builder(context)
+                    .data(imageFile)
+                    .size(420, 900)
+                    .allowRgb565(true)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = project.name,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            val thumbFile = project.thumbnailPath?.let { File(it) }
-            if (thumbFile != null && thumbFile.exists()) {
-                Image(
-                    painter = rememberAsyncImagePainter(thumbFile),
-                    contentDescription = project.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AppColors.SecondaryBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Wallpaper,
+                    contentDescription = null,
+                    tint = AppColors.AccentGold.copy(alpha = 0.4f),
+                    modifier = Modifier.size(36.dp)
                 )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(AppColors.SecondaryBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Wallpaper,
-                        contentDescription = null,
-                        tint = AppColors.AccentGold.copy(alpha = 0.4f),
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
             }
         }
 
@@ -152,38 +177,31 @@ fun ProjectCard(
                 .padding(8.dp)
                 .size(34.dp)
                 .onGloballyPositioned { coords ->
-                    anchorBottomRight = coords.positionInRoot() + Offset(
-                        coords.size.width.toFloat(),
-                        coords.size.height.toFloat()
-                    )
+                    menuCoordsRef[0] = coords
                 }
-                .scale(menuScale)
+                .graphicsLayer {
+                    val s = menuScaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
                 .clip(CircleShape)
-                .background(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFF1A1B20).copy(alpha = 0.58f),
-                            Color(0xFF2C2E35).copy(alpha = 0.42f),
-                            Color.White.copy(alpha = 0.16f)
-                        )
-                    )
-                )
+                .background(brush = PROJECT_MENU_BG_BRUSH)
                 .border(
                     width = 1.2.dp,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.88f),
-                            Color.White.copy(alpha = 0.20f),
-                            Color.White.copy(alpha = 0.15f),
-                            Color.White.copy(alpha = 0.72f)
-                        )
-                    ),
+                    brush = PROJECT_MENU_BORDER_BRUSH,
                     shape = CircleShape
                 )
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     menuPop = true
-                    onOpenMenu(anchorBottomRight)
+                    val coords = menuCoordsRef[0]
+                    val anchor = if (coords != null && coords.isAttached) {
+                        coords.positionInRoot() + Offset(
+                            coords.size.width.toFloat(),
+                            coords.size.height.toFloat()
+                        )
+                    } else Offset.Zero
+                    onOpenMenu(anchor)
                 },
             contentAlignment = Alignment.Center
         ) {

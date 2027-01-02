@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 
@@ -173,7 +174,10 @@ fun DepthXTheme(
         AppThemeMode.AMBER_GLASS -> AmberGlassPalette
         AppThemeMode.DRACULA_GLASS -> DraculaGlassPalette
     }
-    AppColors.applyPalette(palette)
+    remember(palette) {
+        AppColors.applyPalette(palette)
+        true
+    }
 
     val colorScheme = if (palette.isLight) {
         lightColorScheme(

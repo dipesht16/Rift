@@ -114,6 +114,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -122,7 +123,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,12 +134,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -147,6 +145,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
@@ -160,6 +159,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -213,7 +213,11 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.abs
@@ -277,9 +281,10 @@ fun HomeScreen(
     var publishTarget by remember { mutableStateOf<WallpaperProject?>(null) }
     var deleteCatalogTarget by remember { mutableStateOf<RemoteWallpaperItem?>(null) }
     var publishingStatus by remember { mutableStateOf<String?>(null) }
-    var useOpticalLens by remember { mutableStateOf(AppSettings.load(context).liquidGlassLens) }
+    var useOpticalLens by remember { mutableStateOf(appSettings.liquidGlassLens) }
     val isHighPerformance = remember(appSettings) { appSettings.effectiveQualityPreset(context) == "high" }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val hasResumedOnce = remember { booleanArrayOf(false) }
 
     suspend fun loadProjects() {
         val list = repo.getAllProjects()
@@ -302,7 +307,11 @@ fun HomeScreen(
                 val latest = AppSettings.load(context)
                 appSettings = latest
                 useOpticalLens = latest.liquidGlassLens
-                scope.launch { loadProjects() }
+                if (hasResumedOnce[0]) {
+                    scope.launch { loadProjects() }
+                } else {
+                    hasResumedOnce[0] = true
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -396,16 +405,24 @@ fun HomeScreen(
         downloadingPresetName = item.title
         scope.launch {
             try {
-                val (bgPath, fgPath) = RemoteCatalogRepository.getOrCachePreviewAssets(
-                    context = context,
-                    baseUrl = baseUrl,
-                    item = item
-                )
-                val depthAssets = RemoteCatalogRepository.getOrCacheDepthAssets(
-                    context = context,
-                    baseUrl = baseUrl,
-                    item = item
-                )
+                val (previewPair, depthAssets) = coroutineScope {
+                    val previewDeferred = async {
+                        RemoteCatalogRepository.getOrCachePreviewAssets(
+                            context = context,
+                            baseUrl = baseUrl,
+                            item = item
+                        )
+                    }
+                    val depthDeferred = async {
+                        RemoteCatalogRepository.getOrCacheDepthAssets(
+                            context = context,
+                            baseUrl = baseUrl,
+                            item = item
+                        )
+                    }
+                    previewDeferred.await() to depthDeferred.await()
+                }
+                val (bgPath, fgPath) = previewPair
                 downloadingPresetName = null
                 previewSheetState = Triple(
                     item,
@@ -447,7 +464,7 @@ fun HomeScreen(
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = true)
+                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = useOpticalLens)
                             .padding(horizontal = 18.dp, vertical = 11.dp)
                     ) {
                         Text(
@@ -466,18 +483,19 @@ fun HomeScreen(
                     .fillMaxSize()
                     .nestedScroll(navScrollConnection)
             ) {
-                // Capture background + grids in layerBackdrop; floating glass bars sit outside it
+                // Capture only the static background mesh in layerBackdrop so scrolling grids never trigger 60/120Hz blur re-captures
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .layerBackdrop(backdrop)
                 ) {
                     AuroraMeshBackground()
+                }
 
-                    val allWallpapers = catalogResponse?.wallpapers.orEmpty()
-                    val baseUrl = catalogResponse?.baseUrl.orEmpty()
+                val allWallpapers = catalogResponse?.wallpapers.orEmpty()
+                val baseUrl = catalogResponse?.baseUrl.orEmpty()
 
-                    CompositionLocalProvider(LocalAppBackdrop provides null) {
+                CompositionLocalProvider(LocalAppBackdrop provides null) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -675,10 +693,9 @@ fun HomeScreen(
                                                     }
                                                 }
                                             }
-                                            itemsIndexed(projects, key = { _, item -> item.id }) { index, project ->
+                                            items(projects, key = { it.id }) { project ->
                                                 ProjectCard(
                                                     project = project,
-                                                    index = index,
                                                     onTap = { onOpenStudio(project) },
                                                     onOpenMenu = { anchor ->
                                                         projectMenuTarget = project to anchor
@@ -690,7 +707,6 @@ fun HomeScreen(
                                 }
                             }
                         }
-                    }
                     }
                 }
 
@@ -843,7 +859,7 @@ fun HomeScreen(
                     } else {
                         activeBounds.first
                     }
-                    val animatedPillX by animateFloatAsState(
+                    val pillXState = animateFloatAsState(
                         targetValue = pillTargetX,
                         animationSpec = if (!hasMeasuredBounds) {
                             androidx.compose.animation.core.snap()
@@ -855,7 +871,7 @@ fun HomeScreen(
                         },
                         label = "navPillX"
                     )
-                    val animatedPillWidth by animateFloatAsState(
+                    val pillWidthState = animateFloatAsState(
                         targetValue = activeBounds.second,
                         animationSpec = if (!hasMeasuredBounds) {
                             androidx.compose.animation.core.snap()
@@ -876,7 +892,7 @@ fun HomeScreen(
                             }
                         }
                     }
-                    val pillScale by animateFloatAsState(
+                    val pillScaleState = animateFloatAsState(
                         targetValue = when {
                             isDraggingPill -> 1.05f
                             pillJump -> 1.08f
@@ -889,7 +905,7 @@ fun HomeScreen(
                         finishedListener = { pillJump = false },
                         label = "navPillScale"
                     )
-                    val pillHopY by animateFloatAsState(
+                    val pillHopYState = animateFloatAsState(
                         targetValue = if (pillJump && !isDraggingPill) with(navDensity) { -2.dp.toPx() } else 0f,
                         animationSpec = spring(
                             dampingRatio = 0.70f,
@@ -897,13 +913,13 @@ fun HomeScreen(
                         ),
                         label = "navPillHopY"
                     )
-                    val rawStretch = if (hasMeasuredBounds) {
-                        val velRatio = (abs(pillTargetX - animatedPillX) / with(navDensity) { 120.dp.toPx() }).coerceIn(0f, 0.16f)
-                        (velRatio + if (isDraggingPill) 0.05f else 0f).coerceIn(0f, 0.16f)
-                    } else {
-                        0f
+                    val rawStretch = when {
+                        !hasMeasuredBounds -> 0f
+                        isDraggingPill -> 0.08f
+                        pillJump -> 0.12f
+                        else -> 0f
                     }
-                    val animatedStretch by animateFloatAsState(
+                    val stretchState = animateFloatAsState(
                         targetValue = rawStretch,
                         animationSpec = spring(
                             dampingRatio = 0.70f,
@@ -955,55 +971,65 @@ fun HomeScreen(
                                 }
                                 .padding(5.dp)
                         ) {
-                            if (animatedPillWidth > 0f) {
-                                val displayX = if (isDraggingPill) pillTargetX else animatedPillX
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(displayX.roundToInt(), 0) }
-                                        .width(with(navDensity) { animatedPillWidth.toDp() })
-                                        .fillMaxHeight()
-                                        .graphicsLayer {
-                                            scaleX = pillScale * (1f + animatedStretch)
-                                            scaleY = pillScale * (1f - animatedStretch * 0.5f)
-                                            translationY = pillHopY
-                                        }
-                                        .then(
-                                            if (useGlassPill) {
-                                                Modifier
-                                                    .background(
-                                                        Color.White.copy(alpha = if (AppColors.IsLight) 0.45f else 0.14f),
-                                                        RoundedCornerShape(50)
-                                                    )
-                                                    .border(
-                                                        width = 0.6.dp,
-                                                        color = Color.White.copy(alpha = if (AppColors.IsLight) 0.65f else 0.12f),
-                                                        shape = RoundedCornerShape(50)
-                                                    )
-                                            } else {
-                                                Modifier
-                                                    .background(
-                                                        Brush.verticalGradient(
-                                                            listOf(
-                                                                Color.White.copy(alpha = 0.24f),
-                                                                Color.White.copy(alpha = 0.09f)
-                                                            )
-                                                        ),
-                                                        RoundedCornerShape(50)
-                                                    )
-                                                    .border(
-                                                        width = 1.dp,
-                                                        brush = Brush.verticalGradient(
-                                                            listOf(
-                                                                Color.White.copy(alpha = 0.55f),
-                                                                Color.White.copy(alpha = 0.15f)
-                                                            )
-                                                        ),
-                                                        shape = RoundedCornerShape(50)
-                                                    )
-                                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .layout { measurable, constraints ->
+                                        val wPx = pillWidthState.value.roundToInt().coerceAtLeast(0)
+                                        val xPx = (if (isDraggingPill) pillTargetX else pillXState.value).roundToInt()
+                                        val placeable = measurable.measure(
+                                            constraints.copy(minWidth = wPx, maxWidth = wPx)
                                         )
-                                )
-                            }
+                                        layout(constraints.maxWidth, placeable.height) {
+                                            if (wPx > 0) {
+                                                placeable.place(xPx, 0)
+                                            }
+                                        }
+                                    }
+                                    .graphicsLayer {
+                                        val s = pillScaleState.value
+                                        val st = stretchState.value
+                                        alpha = if (pillWidthState.value > 0f) 1f else 0f
+                                        scaleX = s * (1f + st)
+                                        scaleY = s * (1f - st * 0.5f)
+                                        translationY = pillHopYState.value
+                                    }
+                                    .then(
+                                        if (useGlassPill) {
+                                            Modifier
+                                                .background(
+                                                    Color.White.copy(alpha = if (AppColors.IsLight) 0.45f else 0.14f),
+                                                    RoundedCornerShape(50)
+                                                )
+                                                .border(
+                                                    width = 0.6.dp,
+                                                    color = Color.White.copy(alpha = if (AppColors.IsLight) 0.65f else 0.12f),
+                                                    shape = RoundedCornerShape(50)
+                                                )
+                                        } else {
+                                            Modifier
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(
+                                                            Color.White.copy(alpha = 0.24f),
+                                                            Color.White.copy(alpha = 0.09f)
+                                                        )
+                                                    ),
+                                                    RoundedCornerShape(50)
+                                                )
+                                                .border(
+                                                    width = 1.dp,
+                                                    brush = Brush.verticalGradient(
+                                                        listOf(
+                                                            Color.White.copy(alpha = 0.55f),
+                                                            Color.White.copy(alpha = 0.15f)
+                                                        )
+                                                    ),
+                                                    shape = RoundedCornerShape(50)
+                                                )
+                                        }
+                                    )
+                            )
 
                             Row(
                                 modifier = Modifier.fillMaxSize(),
@@ -1262,13 +1288,15 @@ fun HomeScreen(
                                 projectMenuTarget = null
                                 scope.launch {
                                     repo.setActive(project.id)
-                                    project.config.saveToSharedPreferences(
-                                        context = context,
-                                        backgroundImagePath = project.originalImagePath,
-                                        foregroundImagePath = project.foregroundImagePath,
-                                        inpaintedImagePath = project.inpaintedBackgroundPath,
-                                        depthMapImagePath = project.depthMapPath
-                                    )
+                                    withContext(Dispatchers.IO) {
+                                        project.config.saveToSharedPreferences(
+                                            context = context,
+                                            backgroundImagePath = project.originalImagePath,
+                                            foregroundImagePath = project.foregroundImagePath,
+                                            inpaintedImagePath = project.inpaintedBackgroundPath,
+                                            depthMapImagePath = project.depthMapPath
+                                        )
+                                    }
                                     loadProjects()
                                     snackbarHostState.showSnackbar("\"${project.name}\" marked as active wallpaper")
                                 }
@@ -1439,13 +1467,6 @@ fun HomeScreen(
     previewSheetState?.let { (item, wpData, wpConfig) ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val isFavSheet = favoriteRemoteIds.contains(item.id)
-        var sheetFavPop by remember(item.id) { mutableStateOf(false) }
-        val sheetFavScale by animateFloatAsState(
-            targetValue = if (sheetFavPop) 1.22f else 1f,
-            animationSpec = spring(dampingRatio = 0.45f, stiffness = 500f),
-            finishedListener = { sheetFavPop = false },
-            label = "sheetFavScale"
-        )
 
         ModalBottomSheet(
             onDismissRequest = { previewSheetState = null },
@@ -1601,6 +1622,8 @@ fun HomeScreen(
                             originalPath = wpData.originalImagePath,
                             foregroundPath = wpData.foregroundImagePath,
                             config = wpConfig,
+                            inpaintedPath = wpData.inpaintedBackgroundPath,
+                            depthMapPath = wpData.depthMapPath,
                             setAsActive = true
                         )
                         loadProjects()
@@ -1996,23 +2019,6 @@ private fun RemoteGridContent(
             }
         }
         else -> {
-            val pageSize = 10
-            var visibleCount by remember(items) {
-                mutableIntStateOf(pageSize.coerceAtMost(items.size))
-            }
-            val displayedItems = remember(items, visibleCount) {
-                items.take(visibleCount)
-            }
-            val previewCache = remember { mutableStateMapOf<String, WallpaperData>() }
-            LaunchedEffect(gridState, items.size) {
-                snapshotFlow {
-                    gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                }.collect { lastIdx ->
-                    if (visibleCount < items.size && lastIdx >= (visibleCount - 4).coerceAtLeast(0)) {
-                        visibleCount = (visibleCount + pageSize).coerceAtMost(items.size)
-                    }
-                }
-            }
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(2),
@@ -2021,15 +2027,11 @@ private fun RemoteGridContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(displayedItems, key = { it.id }) { item ->
+                items(items, key = { it.id }) { item ->
                     RemoteWallpaperCard(
                         item = item,
                         baseUrl = baseUrl,
-                        cachedData = previewCache[item.id],
-                        onAssetsLoaded = { data -> previewCache[item.id] = data },
                         isFavorite = item.id in favoriteIds,
-                        isHighPerformance = isHighPerformance,
-                        isScrolling = gridState.isScrollInProgress,
                         onToggleFavorite = { onToggleFav(item.id) },
                         onClick = { onClickItem(item) }
                     )
@@ -2055,7 +2057,6 @@ private fun CollectionCoverflowCarousel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
-    val previewCache = remember { mutableStateMapOf<String, WallpaperData>() }
     val virtualCount = remember(items.size) {
         if (items.size <= 1) items.size else items.size * 10_000
     }
@@ -2110,65 +2111,51 @@ private fun CollectionCoverflowCarousel(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = 66.dp),
             pageSpacing = 12.dp,
-            beyondViewportPageCount = if (isHighPerformance) 2 else 1,
+            beyondViewportPageCount = 1,
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
         ) { page ->
             val item = items[page % items.size]
-            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                .let { abs(it) }
-                .coerceIn(0f, 1f)
-            val cardScale = lerp(1f, 0.78f, pageOffset)
-            val cardAlpha = lerp(1f, 0.62f, pageOffset)
-            val blurRadius = lerp(0f, 6f, pageOffset).dp
-            val isFocused = page == pagerState.currentPage
-            val shape = RoundedCornerShape(26.dp)
-
-            val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
-
-            var previewData by remember(item.id, baseUrl) { mutableStateOf(previewCache[item.id]) }
-            LaunchedEffect(item.id, baseUrl) {
-                if (previewData != null) return@LaunchedEffect
-                val (bgPath, fgPath) = try {
-                    RemoteCatalogRepository.getOrCachePreviewAssets(context, baseUrl, item)
-                } catch (_: Exception) {
-                    return@LaunchedEffect
-                }
-                val data = WallpaperData(
-                    originalImagePath = bgPath,
-                    sourceImagePath = bgPath,
-                    foregroundImagePath = fgPath
-                )
-                previewData = data
-                previewCache[item.id] = data
+            val shape = remember { RoundedCornerShape(26.dp) }
+            val thumbUrl = remember(baseUrl, item.thumb) {
+                item.resolveUrl(baseUrl, item.thumb)
+            }
+            val thumbRequest = remember(thumbUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(thumbUrl)
+                    .size(540, 1170)
+                    .allowRgb565(true)
+                    .crossfade(false)
+                    .build()
+            }
+            val isFocused by remember(pagerState, page) {
+                derivedStateOf { pagerState.currentPage == page }
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(1f - pageOffset),
+                    .graphicsLayer {
+                        val offset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                            .let { abs(it) }
+                            .coerceIn(0f, 1f)
+                        val cardScale = lerp(1f, 0.78f, offset)
+                        scaleX = cardScale
+                        scaleY = cardScale
+                        alpha = lerp(1f, 0.62f, offset)
+                    }
+                    .zIndex(if (isFocused) 1f else 0f),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight(0.92f)
                         .aspectRatio(screenRatio)
-                        .graphicsLayer {
-                            scaleX = cardScale
-                            scaleY = cardScale
-                            alpha = cardAlpha
-                        }
-                        .then(
-                            if (isHighPerformance && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadius > 0.2.dp) {
-                                Modifier.blur(blurRadius)
-                            } else {
-                                Modifier
-                            }
-                        )
                         .liquidGlass(shape = shape)
                         .clip(shape)
+                        .background(AppColors.SecondaryBg)
                         .clickable {
                             if (isFocused) {
                                 onClickItem(item)
@@ -2177,22 +2164,12 @@ private fun CollectionCoverflowCarousel(
                             }
                         }
                 ) {
-                    val loaded = previewData
-                    if (loaded != null) {
-                        WallpaperPreview(
-                            data = loaded,
-                            config = wpConfig,
-                            showFrame = false,
-                            allowCompactGyro = isHighPerformance && isFocused,
-                            pauseGyro = pagerState.isScrollInProgress,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        WallpaperSkeletonCard(
-                            modifier = Modifier.fillMaxSize(),
-                            shape = shape
-                        )
-                    }
+                    AsyncImage(
+                        model = thumbRequest,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
 
                     if (isFocused) {
                         LiquidGlassHeartButton(
@@ -2210,7 +2187,9 @@ private fun CollectionCoverflowCarousel(
         }
 
         // Active wallpaper title, category & index counter
-        val activeIndex = if (items.isEmpty()) 0 else pagerState.currentPage % items.size
+        val activeIndex by remember(pagerState, items.size) {
+            derivedStateOf { if (items.isEmpty()) 0 else pagerState.currentPage % items.size }
+        }
         val activeItem = items.getOrNull(activeIndex)
         if (activeItem != null) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -2323,6 +2302,23 @@ private fun CenteredEmptyText(title: String, subtitle: String) {
     }
 }
 
+private val REMOTE_CARD_SHAPE = RoundedCornerShape(18.dp)
+private val HEART_BG_BRUSH = Brush.radialGradient(
+    colors = listOf(
+        Color(0xFF1A1B20).copy(alpha = 0.58f),
+        Color(0xFF2C2E35).copy(alpha = 0.42f),
+        Color.White.copy(alpha = 0.16f)
+    )
+)
+private val HEART_BORDER_BRUSH = Brush.linearGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.88f),
+        Color.White.copy(alpha = 0.20f),
+        Color.White.copy(alpha = 0.15f),
+        Color.White.copy(alpha = 0.72f)
+    )
+)
+
 @Composable
 private fun LiquidGlassHeartButton(
     isFavorite: Boolean,
@@ -2332,7 +2328,7 @@ private fun LiquidGlassHeartButton(
     iconSize: androidx.compose.ui.unit.Dp = 17.dp
 ) {
     var pop by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pop) 1.25f else 1f,
         animationSpec = spring(dampingRatio = 0.45f, stiffness = 520f),
         finishedListener = { pop = false },
@@ -2342,27 +2338,16 @@ private fun LiquidGlassHeartButton(
     Box(
         modifier = modifier
             .size(size)
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(CircleShape)
-            .background(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF1A1B20).copy(alpha = 0.58f),
-                        Color(0xFF2C2E35).copy(alpha = 0.42f),
-                        Color.White.copy(alpha = 0.16f)
-                    )
-                )
-            )
+            .background(brush = HEART_BG_BRUSH)
             .border(
                 width = 1.2.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.88f),
-                        Color.White.copy(alpha = 0.20f),
-                        Color.White.copy(alpha = 0.15f),
-                        Color.White.copy(alpha = 0.72f)
-                    )
-                ),
+                brush = HEART_BORDER_BRUSH,
                 shape = CircleShape
             )
             .clickable {
@@ -2384,39 +2369,27 @@ private fun LiquidGlassHeartButton(
 private fun RemoteWallpaperCard(
     item: RemoteWallpaperItem,
     baseUrl: String,
-    cachedData: WallpaperData?,
-    onAssetsLoaded: (WallpaperData) -> Unit,
     isFavorite: Boolean,
-    isHighPerformance: Boolean = false,
-    isScrolling: Boolean = false,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
-    val shape = RoundedCornerShape(18.dp)
-    val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
-    var previewData by remember(item.id, baseUrl) { mutableStateOf(cachedData) }
-
-    LaunchedEffect(item.id, baseUrl) {
-        if (previewData != null) return@LaunchedEffect
-        val (bgPath, fgPath) = try {
-            RemoteCatalogRepository.getOrCachePreviewAssets(context, baseUrl, item)
-        } catch (_: Exception) {
-            return@LaunchedEffect
-        }
-        val data = WallpaperData(
-            originalImagePath = bgPath,
-            sourceImagePath = bgPath,
-            foregroundImagePath = fgPath
-        )
-        previewData = data
-        onAssetsLoaded(data)
+    val thumbUrl = remember(baseUrl, item.thumb) {
+        item.resolveUrl(baseUrl, item.thumb)
+    }
+    val thumbRequest = remember(thumbUrl, context) {
+        ImageRequest.Builder(context)
+            .data(thumbUrl)
+            .size(420, 900)
+            .allowRgb565(true)
+            .crossfade(false)
+            .build()
     }
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val cardScale by animateFloatAsState(
+    val cardScaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.97f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "remoteCardScale"
@@ -2427,33 +2400,25 @@ private fun RemoteWallpaperCard(
             .fillMaxWidth()
             .aspectRatio(screenRatio)
             .graphicsLayer {
-                scaleX = cardScale
-                scaleY = cardScale
+                val s = cardScaleState.value
+                scaleX = s
+                scaleY = s
             }
-            .liquidGlass(shape = shape)
-            .clip(shape)
+            .liquidGlass(shape = REMOTE_CARD_SHAPE)
+            .clip(REMOTE_CARD_SHAPE)
+            .background(AppColors.SecondaryBg)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
     ) {
-        val loaded = previewData
-        if (loaded != null) {
-            WallpaperPreview(
-                data = loaded,
-                config = wpConfig,
-                showFrame = false,
-                allowCompactGyro = isHighPerformance,
-                pauseGyro = isScrolling,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            WallpaperSkeletonCard(
-                modifier = Modifier.fillMaxSize(),
-                shape = shape
-            )
-        }
+        AsyncImage(
+            model = thumbRequest,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
 
         LiquidGlassHeartButton(
             isFavorite = isFavorite,

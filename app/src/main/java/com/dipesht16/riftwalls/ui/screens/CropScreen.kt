@@ -100,28 +100,74 @@ fun CropScreen(
     val deviceAspect = screenW.toFloat() / screenH.toFloat()
 
     var sourceBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var decodeFailed by remember(imagePath) { mutableStateOf(false) }
     var isCropping by remember { mutableStateOf(false) }
 
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var zoomScale by remember(imagePath) { mutableFloatStateOf(1f) }
+    var panOffset by remember(imagePath) { mutableStateOf(Offset.Zero) }
 
-    var cropBoxWidthPx by remember { mutableFloatStateOf(1f) }
-    var cropBoxHeightPx by remember { mutableFloatStateOf(1f) }
-    var baseImgWidthPx by remember { mutableFloatStateOf(1f) }
-    var baseImgHeightPx by remember { mutableFloatStateOf(1f) }
+    val cropBoxSizeRef = remember { floatArrayOf(1f, 1f) }
+    val baseImgSizeRef = remember { floatArrayOf(1f, 1f) }
+
+    androidx.activity.compose.BackHandler(enabled = isCropping) { /* block back while cropping */ }
 
     LaunchedEffect(imagePath) {
-        withContext(Dispatchers.IO) {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(imagePath, opts)
-            var sample = 1
-            while (opts.outWidth / sample > 2160 || opts.outHeight / sample > 2160) {
-                sample *= 2
+        decodeFailed = false
+        val bmp = withContext(Dispatchers.IO) {
+            try {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(imagePath, opts)
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) return@withContext null
+                var sample = 1
+                while (opts.outWidth / sample > 2160 || opts.outHeight / sample > 2160) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = BitmapFactory.decodeFile(imagePath, decodeOpts) ?: return@withContext null
+                val orientation = runCatching {
+                    android.media.ExifInterface(imagePath).getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL
+                    )
+                }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+                val rotation = when (orientation) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+                if (rotation != 0f) {
+                    val m = android.graphics.Matrix().apply { postRotate(rotation) }
+                    val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                    if (rotated !== decoded) decoded.recycle()
+                    rotated
+                } else decoded
+            } catch (_: Throwable) {
+                null
             }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeFile(imagePath, decodeOpts)
-            withContext(Dispatchers.Main) {
-                sourceBitmap = bmp
+        }
+        if (bmp == null) {
+            decodeFailed = true
+            return@LaunchedEffect
+        }
+        val prev = sourceBitmap
+        sourceBitmap = bmp
+        if (prev != null && prev !== bmp && !prev.isRecycled) {
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                { if (!prev.isRecycled) prev.recycle() },
+                500L
+            )
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val bmp = sourceBitmap
+            sourceBitmap = null
+            if (bmp != null && !bmp.isRecycled) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    { if (!bmp.isRecycled) bmp.recycle() },
+                    500L
+                )
             }
         }
     }
@@ -130,7 +176,21 @@ fun CropScreen(
         val bmp = sourceBitmap
         if (bmp == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = AppColors.AccentGold)
+                if (decodeFailed) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Could not load image",
+                            color = AppColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        androidx.compose.material3.TextButton(onClick = onCancel) {
+                            Text("Back", color = AppColors.AccentGold)
+                        }
+                    }
+                } else {
+                    CircularProgressIndicator(color = AppColors.AccentGold)
+                }
             }
             return@Scaffold
         }
@@ -149,6 +209,8 @@ fun CropScreen(
                     .layerBackdrop(backdrop)
             ) {
                 AuroraMeshBackground()
+            }
+            CompositionLocalProvider(LocalAppBackdrop provides null) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -175,10 +237,10 @@ fun CropScreen(
                         frameH = maxH * 0.92f
                         frameW = frameH * deviceAspect
                     }
-                    cropBoxWidthPx = frameW
-                    cropBoxHeightPx = frameH
+                    cropBoxSizeRef[0] = frameW
+                    cropBoxSizeRef[1] = frameH
 
-                    // Original photo aspect ratio preserved 100% â€” sized to cover the crop window at zoom = 1
+                    // Original photo aspect ratio preserved 100% — sized to cover the crop window at zoom = 1
                     val imgAspect = bmp.width.toFloat() / bmp.height.toFloat()
                     val baseW: Float
                     val baseH: Float
@@ -189,8 +251,8 @@ fun CropScreen(
                         baseW = frameW
                         baseH = frameW / imgAspect
                     }
-                    baseImgWidthPx = baseW
-                    baseImgHeightPx = baseH
+                    baseImgSizeRef[0] = baseW
+                    baseImgSizeRef[1] = baseH
 
                     val frameWDp = with(density) { frameW.toDp() }
                     val frameHDp = with(density) { frameH.toDp() }
@@ -314,7 +376,7 @@ fun CropScreen(
                     contentDescription = "Back",
                     backdrop = backdrop,
                     useOpticalLens = useOpticalLens,
-                    onClick = onCancel
+                    onClick = { if (!isCropping) onCancel() }
                 )
 
                 Text(
@@ -349,21 +411,26 @@ fun CropScreen(
                         onClick = {
                             isCropping = true
                             scope.launch {
-                                isCropping = true
+                                var cropped: Bitmap? = null
+                                var handedOff = false
                                 try {
-                                    val cropped = performBitmapCrop(
+                                    cropped = performBitmapCrop(
                                         source = bmp,
-                                        baseW = baseImgWidthPx,
-                                        baseH = baseImgHeightPx,
-                                        frameW = cropBoxWidthPx,
-                                        frameH = cropBoxHeightPx,
+                                        baseW = baseImgSizeRef[0],
+                                        baseH = baseImgSizeRef[1],
+                                        frameW = cropBoxSizeRef[0],
+                                        frameH = cropBoxSizeRef[1],
                                         zoom = zoomScale,
                                         pan = panOffset,
                                         targetScreenW = screenW,
                                         targetScreenH = screenH
                                     )
                                     onApplyCrop(cropped)
+                                    handedOff = true
                                 } finally {
+                                    if (!handedOff && cropped != null && !cropped.isRecycled) {
+                                        cropped.recycle()
+                                    }
                                     isCropping = false
                                 }
                             }
