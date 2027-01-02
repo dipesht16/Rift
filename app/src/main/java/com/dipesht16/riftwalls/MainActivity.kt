@@ -10,7 +10,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.dipesht16.riftwalls.data.service.AppLanguageManager
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -18,10 +17,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,9 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -79,12 +73,16 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         enableMaxRefreshRate()
-        if (AppSettings.load(this).updateNotificationsEnabled) {
-            com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.schedulePeriodicCheck(this)
-        }
+        val initialSettings = AppSettings.load(this)
         setContent {
-            val initialTheme = remember { AppSettings.load(this).appTheme }
-            var currentTheme by remember { mutableStateOf(initialTheme) }
+            var currentTheme by remember { mutableStateOf(initialSettings.appTheme) }
+            LaunchedEffect(Unit) {
+                if (initialSettings.updateNotificationsEnabled) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.schedulePeriodicCheck(this@MainActivity)
+                    }
+                }
+            }
             DepthXTheme(themeId = currentTheme) {
                 DepthXApp(
                     updateCheckTrigger = updateCheckTrigger,
@@ -184,7 +182,7 @@ private fun DepthXApp(
     var updateError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(updateCheckTrigger) {
-        val info = AppUpdater.checkForUpdate(context)
+        val info = AppUpdater.checkForUpdate(context, forceRefresh = updateCheckTrigger > 0)
         if (info != null) {
             pendingUpdate = info
         }
@@ -216,6 +214,7 @@ private fun DepthXApp(
                         studioConfig = project.config
                         studioData = WallpaperData(
                             originalImagePath = project.originalImagePath,
+                            sourceImagePath = project.originalImagePath,
                             foregroundImagePath = project.foregroundImagePath,
                             inpaintedBackgroundPath = project.inpaintedBackgroundPath,
                             depthMapPath = project.depthMapPath
@@ -282,14 +281,22 @@ private fun DepthXApp(
                 CropScreen(
                     imagePath = cropSourcePath,
                     onApplyCrop = { croppedBitmap ->
-                        val newOrigPath = FileManager.saveCroppedBitmap(context, croppedBitmap)
-                        croppedBitmap.recycle()
+                        val newOrigPath = try {
+                            FileManager.saveCroppedBitmap(context, croppedBitmap)
+                        } finally {
+                            if (!croppedBitmap.isRecycled) croppedBitmap.recycle()
+                        }
                         val newMaskPath = SegmentationService.segmentSubject(context, newOrigPath)
                         if (editingProject == null) {
-                            if (studioData.originalImagePath != cropSourcePath) {
+                            val cacheRoot = context.cacheDir.absolutePath
+                            if (studioData.originalImagePath != cropSourcePath &&
+                                studioData.originalImagePath?.startsWith(cacheRoot) == false
+                            ) {
                                 FileManager.deleteImage(studioData.originalImagePath)
                             }
-                            FileManager.deleteImage(studioData.foregroundImagePath)
+                            if (studioData.foregroundImagePath?.startsWith(cacheRoot) == false) {
+                                FileManager.deleteImage(studioData.foregroundImagePath)
+                            }
                         }
                         studioData = studioData.copy(
                             originalImagePath = newOrigPath,

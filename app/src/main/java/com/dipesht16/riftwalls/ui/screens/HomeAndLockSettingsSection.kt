@@ -44,8 +44,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -67,8 +65,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -130,7 +126,12 @@ private fun rememberClockHideGuides(): List<ClockHideGuide> {
     val other3 = stringResource(R.string.guide_other_3)
 
     return androidx.compose.runtime.remember(
-        pkg, oplusSummary, samsungSummary, xiaomiSummary, vivoSummary, otherSummary
+        pkg,
+        oplusSummary, oplus1, oplus2, oplus3,
+        samsungSummary, samsung1, samsung2, samsung3,
+        xiaomiSummary, xiaomi1, xiaomi2, xiaomi3,
+        vivoSummary, vivo1, vivo2, vivo3,
+        otherSummary, other1, other2, other3
     ) {
         val adbCmd = "adb shell pm grant $pkg android.permission.WRITE_SECURE_SETTINGS"
         listOf(
@@ -170,7 +171,7 @@ private fun rememberClockHideGuides(): List<ClockHideGuide> {
 }
 
 private fun detectBrandGuideId(): String {
-    val maker = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+    val maker = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase(java.util.Locale.ROOT)
     return when {
         maker.contains("realme") || maker.contains("oneplus") || maker.contains("oppo") -> "oplus"
         maker.contains("samsung") -> "samsung"
@@ -192,11 +193,17 @@ fun SeparateHomeWallpaperRow(
             WallpaperConfig.getHomeBackgroundPath(context)
         }
     }
-    val hasHomeImage by androidx.compose.runtime.produceState(initialValue = false, key1 = homePath) {
+    val homeState by androidx.compose.runtime.produceState<Pair<String?, Boolean>>(
+        initialValue = null to false,
+        key1 = homePath
+    ) {
+        val p = homePath
         value = withContext(Dispatchers.IO) {
-            !homePath.isNullOrBlank() && File(homePath!!).exists()
+            p to (!p.isNullOrBlank() && File(p).exists())
         }
     }
+    val validHomePath = homeState.first
+    val hasHomeImage = homeState.second && !validHomePath.isNullOrBlank()
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -232,9 +239,9 @@ fun SeparateHomeWallpaperRow(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-        if (hasHomeImage) {
+        if (hasHomeImage && validHomePath != null) {
             Image(
-                painter = rememberAsyncImagePainter(File(homePath!!)),
+                painter = rememberAsyncImagePainter(File(validHomePath)),
                 contentDescription = "Separate Home wallpaper",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -348,7 +355,6 @@ fun HideStockClockGuideScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val backdrop = rememberLayerBackdrop()
-    val bgBackdrop = rememberLayerBackdrop()
     val scrollState = rememberScrollState()
     val settings = remember { AppSettings.load(context) }
 
@@ -367,7 +373,7 @@ fun HideStockClockGuideScreen(
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 20.dp, vertical = 10.dp)
-                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = true)
+                            .liquidGlass(backdrop = backdrop, shape = RoundedCornerShape(50), useOpticalLens = settings.liquidGlassLens)
                             .padding(horizontal = 18.dp, vertical = 11.dp)
                     ) {
                         Text(
@@ -387,13 +393,9 @@ fun HideStockClockGuideScreen(
                         .fillMaxSize()
                         .layerBackdrop(backdrop)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .layerBackdrop(bgBackdrop)
-                    ) {
-                        AuroraMeshBackground()
-                    }
+                    AuroraMeshBackground()
+                }
+                CompositionLocalProvider(LocalAppBackdrop provides null) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()

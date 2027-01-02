@@ -36,16 +36,20 @@ object BackgroundInpainter {
             val outH = bgBmp.height
             if (outW <= 0 || outH <= 0) return@withContext null
 
-            val rawFg = decodeExactOrScaled(foregroundPath, outW, outH) ?: return@withContext null
-            fgBmp = rawFg
-
             // Work on a compact ~220px grid for fast isotropic inward diffusion (<20ms)
             val scale = WORK_DIM.toFloat() / max(outW, outH).toFloat()
             val wW = (outW * scale).roundToInt().coerceAtLeast(16)
             val wH = (outH * scale).roundToInt().coerceAtLeast(16)
 
+            val rawFg = decodeCapped(foregroundPath, WORK_DIM * 2) ?: return@withContext null
+            fgBmp = rawFg
+
             val smallBg = Bitmap.createScaledBitmap(bgBmp, wW, wH, true)
             val smallFg = Bitmap.createScaledBitmap(fgBmp, wW, wH, true)
+            if (smallFg !== fgBmp) {
+                fgBmp.recycle()
+                fgBmp = null
+            }
 
             val totalSmall = wW * wH
             val smallBgPx = IntArray(totalSmall)
@@ -54,6 +58,10 @@ object BackgroundInpainter {
             smallFg.getPixels(smallFgPx, 0, wW, 0, 0, wW, wH)
             if (smallBg !== bgBmp) smallBg.recycle()
             if (smallFg !== fgBmp) smallFg.recycle()
+            if (fgBmp != null) {
+                fgBmp.recycle()
+                fgBmp = null
+            }
 
             val rawMask = BooleanArray(totalSmall)
             var maskedCount = 0

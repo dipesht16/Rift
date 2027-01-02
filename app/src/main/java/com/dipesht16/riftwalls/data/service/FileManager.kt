@@ -402,9 +402,10 @@ object FileManager {
             val wallpapersDir = getAppDirectory(context)
             val timestamp = System.currentTimeMillis()
             val destFile = File(wallpapersDir, "thumb_$timestamp.png")
-            val stream = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.PNG, 90, stream)
-            destFile.writeBytes(stream.toByteArray())
+            destFile.outputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 90, out)
+                out.fd.sync()
+            }
             destFile.absolutePath
         }
 
@@ -434,7 +435,7 @@ object FileManager {
 
     suspend fun clearCache(context: Context) = withContext(Dispatchers.IO) {
         try {
-            context.cacheDir.deleteRecursively()
+            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
         } catch (_: Exception) {
         }
     }

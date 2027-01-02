@@ -10,11 +10,15 @@ import android.os.Build
 import android.os.Process
 import com.dipesht16.riftwalls.data.model.AppSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -31,6 +35,8 @@ object DepthModelManager {
     private const val MODEL_INPUT_SIZE = 518
     private const val MODEL_URL =
         "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx"
+    private val downloadMutex = Mutex()
+    private val inferenceMutex = Mutex()
 
     fun isSupportedDevice(context: Context): Boolean {
         if (!Process.is64Bit()) return false
@@ -61,67 +67,72 @@ object DepthModelManager {
         context: Context,
         onProgress: (Float) -> Unit = {}
     ): File? = withContext(Dispatchers.IO) {
-        val dest = getModelFile(context)
-        if (dest.exists() && dest.length() >= MIN_VALID_BYTES) {
-            withContext(Dispatchers.Main) { onProgress(1f) }
-            return@withContext dest
-        }
-        if (!NetworkHelper.isOnline(context)) return@withContext null
-
-        val tmp = File(dest.parentFile, "$MODEL_FILE_NAME.tmp")
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
+        downloadMutex.withLock {
+            val dest = getModelFile(context)
+            if (dest.exists() && dest.length() >= MIN_VALID_BYTES) {
+                withContext(Dispatchers.Main) { onProgress(1f) }
+                return@withLock dest
             }
-            conn.connect()
-            if (conn.responseCode !in 200..299) return@withContext null
+            if (!NetworkHelper.isOnline(context)) return@withLock null
 
-            val total = conn.contentLengthLong.coerceAtLeast(1L)
-            var downloaded = 0L
-            var lastReported = -1f
-            conn.inputStream.use { input ->
-                FileOutputStream(tmp).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        kotlinx.coroutines.currentCoroutineContext().let { ctx ->
-                            if (ctx[kotlinx.coroutines.Job]?.isActive == false) {
-                                throw kotlinx.coroutines.CancellationException("Depth model download cancelled")
+            val tmp = File(dest.parentFile, "$MODEL_FILE_NAME.tmp")
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    instanceFollowRedirects = true
+                }
+                conn.connect()
+                if (conn.responseCode !in 200..299) {
+                    runCatching { conn.errorStream?.use { it.readBytes() } }
+                    return@withLock null
+                }
+
+                val total = conn.contentLengthLong.coerceAtLeast(1L)
+                var downloaded = 0L
+                var lastReported = -1f
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                                if (ctx[kotlinx.coroutines.Job]?.isActive == false) {
+                                    throw kotlinx.coroutines.CancellationException("Depth model download cancelled")
+                                }
                             }
-                        }
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        val p = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f)
-                        if (p - lastReported >= 0.04f) {
-                            lastReported = p
-                            withContext(Dispatchers.Main) { onProgress(p) }
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            val p = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 0.99f)
+                            if (p - lastReported >= 0.04f) {
+                                lastReported = p
+                                withContext(Dispatchers.Main) { onProgress(p) }
+                            }
                         }
                     }
                 }
-            }
-            if (tmp.length() < MIN_VALID_BYTES) {
+                if (tmp.length() < MIN_VALID_BYTES) {
+                    tmp.delete()
+                    return@withLock null
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                withContext(Dispatchers.Main) { onProgress(1f) }
+                dest
+            } catch (ce: kotlinx.coroutines.CancellationException) {
                 tmp.delete()
-                return@withContext null
-            }
-            if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) {
+                throw ce
+            } catch (_: Throwable) {
                 tmp.delete()
-                return@withContext null
+                null
+            } finally {
+                conn?.disconnect()
             }
-            withContext(Dispatchers.Main) { onProgress(1f) }
-            dest
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            tmp.delete()
-            throw ce
-        } catch (_: Throwable) {
-            tmp.delete()
-            null
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -139,6 +150,7 @@ object DepthModelManager {
 
         val modelFile = ensureModelDownloaded(context, onProgress) ?: return@withContext null
 
+        inferenceMutex.withLock {
         var srcBmp: Bitmap? = null
         var modelBmp: Bitmap? = null
         var depthSmallBmp: Bitmap? = null
@@ -184,7 +196,9 @@ object DepthModelManager {
             modelBmp.recycle()
             modelBmp = null
 
-            val inputBuf = FloatBuffer.allocate(3 * totalIn)
+            val inputBuf = ByteBuffer.allocateDirect(3 * totalIn * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
             val meanR = 0.485f
             val meanG = 0.456f
             val meanB = 0.406f
@@ -279,7 +293,8 @@ object DepthModelManager {
             depthSmallBmp.recycle()
             depthSmallBmp = null
 
-            FileManager.saveDepthMapBitmap(context, depthOutBmp)
+            val result = FileManager.saveDepthMapBitmap(context, depthOutBmp)
+            result
         } catch (_: OutOfMemoryError) {
             null
         } catch (_: Throwable) {
@@ -291,6 +306,7 @@ object DepthModelManager {
             modelBmp?.recycle()
             depthSmallBmp?.recycle()
             depthOutBmp?.recycle()
+        }
         }
     }
 

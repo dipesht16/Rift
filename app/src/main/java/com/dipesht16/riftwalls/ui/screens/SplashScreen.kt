@@ -27,9 +27,10 @@ import kotlinx.coroutines.flow.first
 fun DepthSplashOverlay(
     onFinished: () -> Unit
 ) {
-    val composition by rememberLottieComposition(
+    val compositionResult = rememberLottieComposition(
         LottieCompositionSpec.RawRes(R.raw.rift_splash)
     )
+    val composition = compositionResult.value
     val progress by animateLottieCompositionAsState(
         composition = composition,
         iterations = 1,
@@ -37,7 +38,11 @@ fun DepthSplashOverlay(
     )
     val fadeOut = remember { Animatable(1f) }
 
-    LaunchedEffect(composition) {
+    LaunchedEffect(composition, compositionResult.isFailure) {
+        if (compositionResult.isFailure) {
+            onFinished()
+            return@LaunchedEffect
+        }
         if (composition != null) {
             snapshotFlow { progress }.first { it >= 0.999f }
             fadeOut.animateTo(
@@ -45,6 +50,11 @@ fun DepthSplashOverlay(
                 animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
             )
             onFinished()
+        } else {
+            kotlinx.coroutines.delay(3000L)
+            if (compositionResult.value == null) {
+                onFinished()
+            }
         }
     }
 

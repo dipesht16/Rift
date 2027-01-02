@@ -446,7 +446,27 @@ data class WallpaperConfig(
                 val dir = File(deCtx.filesDir, "active_wallpaper").apply { mkdirs() }
                 val dest = File(dir, fileName)
                 if (src.absolutePath != dest.absolutePath) {
-                    src.copyTo(dest, overwrite = true)
+                    val unchanged = dest.exists() &&
+                        dest.length() == src.length() &&
+                        dest.lastModified() >= src.lastModified()
+                    if (!unchanged) {
+                        val tmp = File(dir, "$fileName.tmp")
+                        try {
+                            src.inputStream().use { input ->
+                                tmp.outputStream().use { output ->
+                                    input.copyTo(output)
+                                    output.fd.sync()
+                                }
+                            }
+                            if (!tmp.renameTo(dest)) {
+                                tmp.copyTo(dest, overwrite = true)
+                                tmp.delete()
+                            }
+                        } catch (e: Exception) {
+                            tmp.delete()
+                            throw e
+                        }
+                    }
                 }
                 dest.absolutePath
             } catch (_: Exception) {
@@ -584,7 +604,7 @@ data class WallpaperConfig(
                 customTextSize = prefs.getFloat("customTextSize", 0.036f),
                 customTextColor = prefs.getInt("customTextColor", -1),
                 customTextAllCaps = prefs.getBoolean("customTextAllCaps", false),
-                customTextFont = prefs.getString("customTextFont", prefs.getString("dateFont", "Roboto") ?: "Roboto") ?: "Roboto",
+                customTextFont = prefs.getString("customTextFont", null) ?: prefs.getString("dateFont", "Roboto") ?: "Roboto",
                 customTextAnimStyle = prefs.getString("customTextAnimStyle", "off") ?: "off",
                 customTextAnimDurationMs = prefs.getInt("customTextAnimDurationMs", 1000),
                 customTextAnimDelayMs = prefs.getInt("customTextAnimDelayMs", 0),

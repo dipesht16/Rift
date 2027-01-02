@@ -63,9 +63,20 @@ object ClockGlassRenderer {
         }
     }
 
+    private val maskCacheLock = Any()
+    private const val MAX_SHARED_MASK_ENTRIES = 12
+    private val sharedMaskCache = object : LinkedHashMap<MaskCacheKey, MaskCacheEntry>(MAX_SHARED_MASK_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MaskCacheKey, MaskCacheEntry>?): Boolean {
+            return size > MAX_SHARED_MASK_ENTRIES
+        }
+    }
+
     fun clearCache() {
         synchronized(frostedCacheLock) {
             frostedCache.clear()
+        }
+        synchronized(maskCacheLock) {
+            sharedMaskCache.clear()
         }
     }
 
@@ -88,15 +99,22 @@ object ClockGlassRenderer {
                 return existing
             }
         }
-        // Build outside lock so thumbnail/preview scaling never blocks the main/live-wallpaper thread.
+        // Keep downsampled bitmap and let BitmapShader localMatrix upscale on GPU instead of allocating a full-res CPU copy.
         val smallW = (canvasWidth / scaleDown).coerceAtLeast(32)
         val smallH = (canvasHeight / scaleDown).coerceAtLeast(32)
         val downsampled = Bitmap.createScaledBitmap(backgroundBitmap, smallW, smallH, true)
-        val frosted = Bitmap.createScaledBitmap(downsampled, canvasWidth, canvasHeight, true)
-        if (downsampled !== frosted && downsampled !== backgroundBitmap) downsampled.recycle()
+        val shader = BitmapShader(downsampled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        if (downsampled.width != canvasWidth || downsampled.height != canvasHeight) {
+            val m = Matrix()
+            m.setScale(
+                canvasWidth.toFloat() / downsampled.width.toFloat(),
+                canvasHeight.toFloat() / downsampled.height.toFloat()
+            )
+            shader.setLocalMatrix(m)
+        }
         val entry = FrostedEntry(
-            bitmap = frosted,
-            shader = BitmapShader(frosted, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            bitmap = downsampled,
+            shader = shader
         )
         synchronized(frostedCacheLock) {
             frostedCache[key] = entry
@@ -869,18 +887,12 @@ object ClockGlassRenderer {
         val edgeShader: BitmapShader
     )
 
-    private const val MAX_MASK_ENTRIES = 6
-    private val threadLocalMaskCache = object : ThreadLocal<LinkedHashMap<MaskCacheKey, MaskCacheEntry>>() {
-        override fun initialValue(): LinkedHashMap<MaskCacheKey, MaskCacheEntry> =
-            object : LinkedHashMap<MaskCacheKey, MaskCacheEntry>(MAX_MASK_ENTRIES, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MaskCacheKey, MaskCacheEntry>?): Boolean {
-                    return size > MAX_MASK_ENTRIES
-                }
-            }
-    }
-
     private val threadLocalMatrixValues = object : ThreadLocal<FloatArray>() {
         override fun initialValue(): FloatArray = FloatArray(9)
+    }
+
+    private val threadLocalEndpoints = object : ThreadLocal<FloatArray>() {
+        override fun initialValue(): FloatArray = FloatArray(4)
     }
 
     private val threadLocalRectF = object : ThreadLocal<android.graphics.RectF>() {
@@ -1014,9 +1026,10 @@ object ClockGlassRenderer {
             matrixHash = matrixVals.contentHashCode()
         )
 
-        val maskCache = threadLocalMaskCache.get()!!
-        val cachedMask = maskCache[maskKey]?.takeIf {
-            !it.maskBitmap.isRecycled && !it.edgeBitmap.isRecycled
+        val cachedMask = synchronized(maskCacheLock) {
+            sharedMaskCache[maskKey]?.takeIf {
+                !it.maskBitmap.isRecycled && !it.edgeBitmap.isRecycled
+            }
         } ?: run {
             // 1. Render crisp glyph mask bitmap tightly cropped to text bounds
             val maskBitmap = Bitmap.createBitmap(boundsW, boundsH, Bitmap.Config.ALPHA_8)
@@ -1050,8 +1063,10 @@ object ClockGlassRenderer {
             val edgeShader = BitmapShader(edgeBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
                 setLocalMatrix(localMatrix)
             }
-            MaskCacheEntry(maskBitmap, edgeBitmap, maskShader, edgeShader).also {
-                maskCache[maskKey] = it
+            MaskCacheEntry(maskBitmap, edgeBitmap, maskShader, edgeShader).also { built ->
+                synchronized(maskCacheLock) {
+                    sharedMaskCache[maskKey] = built
+                }
             }
         }
 
@@ -1078,7 +1093,8 @@ object ClockGlassRenderer {
             setFloatUniform("edgeLuma", config.edgeLuma.coerceIn(0.5f, 4f))
             setFloatUniform("edgeEnabled", if (config.edgeStrokeEnabled) 1f else 0f)
             setFloatUniform("overallAlpha", overallAlpha)
-            val mappedEndpoints = gradientEndpoints.copyOf()
+            val mappedEndpoints = threadLocalEndpoints.get()!!
+            System.arraycopy(gradientEndpoints, 0, mappedEndpoints, 0, 4)
             transformMatrix.mapPoints(mappedEndpoints)
             val gx = mappedEndpoints[2] - mappedEndpoints[0]
             val gy = mappedEndpoints[3] - mappedEndpoints[1]
@@ -1181,7 +1197,7 @@ object ClockGlassRenderer {
             srcInPaint.colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(luma, luma, luma, 1f) })
             srcInPaint.alpha = (atmosOpacity * overallAlpha).roundToInt().coerceIn(0, 255)
             canvas.drawBitmap(blurredBg, Rect(0, 0, blurredBg.width, blurredBg.height), Rect(0, 0, canvasWidth, canvasHeight), srcInPaint)
-            blurredBg.recycle()
+            if (blurredBg !== backgroundBitmap) blurredBg.recycle()
         } else {
             srcInPaint.color = Color.argb((overallAlpha * 0.3f).roundToInt(), 255, 255, 255)
             canvas.drawRect(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat(), srcInPaint)
@@ -1193,7 +1209,8 @@ object ClockGlassRenderer {
             }
             canvas.drawRect(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat(), veilPaint)
         } else {
-            val mappedEndpoints = gradientEndpoints.copyOf()
+            val mappedEndpoints = threadLocalEndpoints.get()!!
+            System.arraycopy(gradientEndpoints, 0, mappedEndpoints, 0, 4)
             transformMatrix.mapPoints(mappedEndpoints)
             val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)

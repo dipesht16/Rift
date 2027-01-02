@@ -319,7 +319,7 @@ fun StickersTabContent(
                                 .size(18.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.72f))
-                                .clickable {
+                                .clickable(enabled = isEnabled) {
                                     scope.launch {
                                         val updatedList = withContext(Dispatchers.IO) {
                                             StickerStorage.deleteSavedSticker(file.absolutePath)
@@ -330,6 +330,9 @@ fun StickersTabContent(
                                         val filtered = current.stickers.filterNot { it.imagePath == file.absolutePath }
                                         if (filtered.size != current.stickers.size) {
                                             latestOnConfigChanged(current.copy(stickers = filtered))
+                                            if (selectedStickerId != null && filtered.none { it.id == selectedStickerId }) {
+                                                selectedStickerId = filtered.firstOrNull()?.id
+                                            }
                                         }
                                     }
                                 },
@@ -399,9 +402,9 @@ fun StickersTabContent(
                                 .size(17.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.78f))
-                                .clickable {
-                                    val updated = config.stickers.filterNot { it.id == item.id }
-                                    onConfigChanged(config.copy(stickers = updated))
+                                .clickable(enabled = isEnabled) {
+                                    val updated = latestConfig.stickers.filterNot { it.id == item.id }
+                                    latestOnConfigChanged(latestConfig.copy(stickers = updated))
                                     if (selectedStickerId == item.id) {
                                         selectedStickerId = updated.firstOrNull()?.id
                                     }
@@ -423,10 +426,11 @@ fun StickersTabContent(
         // Selected sticker controls
         if (selectedSticker != null) {
             fun updateSelected(transform: (StickerItem) -> StickerItem) {
-                val updated = config.stickers.map {
+                val current = latestConfig
+                val updated = current.stickers.map {
                     if (it.id == selectedSticker.id) transform(it) else it
                 }
-                onConfigChanged(config.copy(stickers = updated))
+                latestOnConfigChanged(current.copy(stickers = updated))
             }
 
             Spacer(modifier = Modifier.height(16.dp))

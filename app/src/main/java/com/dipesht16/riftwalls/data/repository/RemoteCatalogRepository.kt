@@ -224,6 +224,33 @@ object RemoteCatalogRepository {
         isLenient = true
     }
 
+    private val catalogMutex = kotlinx.coroutines.sync.Mutex()
+
+    private fun writeTextAtomically(target: File, content: String) {
+        val tmp = File(target.parentFile, "${target.name}.${java.util.UUID.randomUUID()}.tmp")
+        try {
+            tmp.outputStream().use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun extractUrlExt(url: String, defaultExt: String): String {
+        val clean = url.substringBefore('?').substringBefore('#')
+        val name = clean.substringAfterLast('/')
+        return if (name.contains('.')) {
+            name.substringAfterLast('.').take(5).ifBlank { defaultExt }
+        } else defaultExt
+    }
+
     @Volatile
     private var memoryCachedCatalog: RemoteCatalogResponse? = null
 
@@ -241,15 +268,20 @@ object RemoteCatalogRepository {
     }
 
     suspend fun saveCatalogCache(context: Context, response: RemoteCatalogResponse) = withContext(Dispatchers.IO) {
-        val cacheFile = File(context.filesDir, CACHE_FILE_NAME)
-        runCatching {
-            cacheFile.writeText(json.encodeToString(RemoteCatalogResponse.serializer(), response))
-            memoryCachedCatalog = response
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .remove(KEY_CATALOG_ETAG)
-                .apply()
+        catalogMutex.lock()
+        try {
+            val cacheFile = File(context.filesDir, CACHE_FILE_NAME)
+            runCatching {
+                writeTextAtomically(cacheFile, json.encodeToString(RemoteCatalogResponse.serializer(), response))
+                memoryCachedCatalog = response
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_CATALOG_ETAG)
+                    .apply()
+            }
+        } finally {
+            catalogMutex.unlock()
         }
     }
 
@@ -262,8 +294,12 @@ object RemoteCatalogRepository {
             if (!forceRefresh) {
                 memoryCachedCatalog?.let { return@withContext it }
                 if (cacheFile.exists() && cacheFile.length() > 0L) {
-                    return@withContext json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText()).also {
-                        memoryCachedCatalog = it
+                    val decoded = runCatching {
+                        json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText())
+                    }.getOrNull()
+                    if (decoded != null) {
+                        memoryCachedCatalog = decoded
+                        return@withContext decoded
                     }
                 }
             }
@@ -288,15 +324,24 @@ object RemoteCatalogRepository {
 
         if (rawResult?.notModified == true && hasCache) {
             memoryCachedCatalog?.let { return@withContext it }
-            return@withContext json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText()).also {
-                memoryCachedCatalog = it
+            val decoded = runCatching {
+                json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText())
+            }.getOrNull()
+            if (decoded != null) {
+                memoryCachedCatalog = decoded
+                return@withContext decoded
             }
         }
 
         var downloadedJson = rawResult?.body
         if (!downloadedJson.isNullOrBlank()) {
-            cacheFile.writeText(downloadedJson)
-            rawResult.etag?.let { prefs.edit().putString(KEY_CATALOG_ETAG, it).apply() }
+            catalogMutex.lock()
+            try {
+                writeTextAtomically(cacheFile, downloadedJson)
+                rawResult.etag?.let { prefs.edit().putString(KEY_CATALOG_ETAG, it).apply() }
+            } finally {
+                catalogMutex.unlock()
+            }
         } else {
             // Fallback to jsDelivr CDN if raw.githubusercontent.com is unreachable
             downloadedJson = try {
@@ -305,7 +350,13 @@ object RemoteCatalogRepository {
                 null
             }
             if (!downloadedJson.isNullOrBlank()) {
-                cacheFile.writeText(downloadedJson)
+                catalogMutex.lock()
+                try {
+                    writeTextAtomically(cacheFile, downloadedJson)
+                    prefs.edit().remove(KEY_CATALOG_ETAG).apply()
+                } finally {
+                    catalogMutex.unlock()
+                }
             }
         }
 
@@ -364,13 +415,13 @@ object RemoteCatalogRepository {
 
         val inpaintUrl = inpaintRel?.let { item.resolveUrl(baseUrl, it) }
         val inpaintFile = inpaintUrl?.let { url ->
-            val ext = url.substringAfterLast('.', "jpg").substringBefore('?').take(5).ifBlank { "jpg" }
+            val ext = extractUrlExt(url, "jpg")
             File(dir, "${safeId}_inpainted.$ext")
         }
 
         val depthUrl = depthRel?.let { item.resolveUrl(baseUrl, it) }
         val depthFile = depthUrl?.let { url ->
-            val ext = url.substringAfterLast('.', "png").substringBefore('?').take(5).ifBlank { "png" }
+            val ext = extractUrlExt(url, "png")
             File(dir, "${safeId}_depth.$ext")
         }
 
@@ -404,13 +455,13 @@ object RemoteCatalogRepository {
         val safeId = item.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
 
         val bgUrl = item.resolveUrl(baseUrl, item.bg)
-        val bgExt = bgUrl.substringAfterLast('.', "jpg").substringBefore('?').take(5).ifBlank { "jpg" }
+        val bgExt = extractUrlExt(bgUrl, "jpg")
         val bgFile = File(dir, "${safeId}_bg.$bgExt")
 
         val fgRel = item.fg?.takeIf { it.isNotBlank() }
         val fgUrl = fgRel?.let { item.resolveUrl(baseUrl, it) }
         val fgFile = fgUrl?.let { url ->
-            val fgExt = url.substringAfterLast('.', "png").substringBefore('?').take(5).ifBlank { "png" }
+            val fgExt = extractUrlExt(url, "png")
             File(dir, "${safeId}_fg.$fgExt")
         }
 
@@ -459,7 +510,10 @@ object RemoteCatalogRepository {
                     val etag = conn.getHeaderField("ETag")?.trim()
                     FetchTextResult(body = text, etag = etag)
                 }
-                else -> null
+                else -> {
+                    runCatching { conn.errorStream?.use { it.readBytes() } }
+                    null
+                }
             }
         } finally {
             conn.disconnect()
@@ -472,9 +526,10 @@ object RemoteCatalogRepository {
             readTimeout = 20000
             requestMethod = "GET"
         }
-        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        val tmpFile = File(destFile.parentFile, "${destFile.name}.${java.util.UUID.randomUUID()}.tmp")
         try {
             if (conn.responseCode !in 200..299) {
+                runCatching { conn.errorStream?.use { it.readBytes() } }
                 throw IllegalStateException("HTTP ${conn.responseCode} downloading asset")
             }
             conn.inputStream.use { input ->

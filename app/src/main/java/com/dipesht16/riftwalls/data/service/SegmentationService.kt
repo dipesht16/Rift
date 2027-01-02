@@ -157,6 +157,9 @@ object SegmentationService {
                 val yRatio = if (outH > 1) (mlH - 1).toFloat() / (outH - 1) else 0f
 
                 for (y in 0 until outH) {
+                    if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) {
+                        throw kotlinx.coroutines.CancellationException("Segmentation cancelled")
+                    }
                     val srcY = y * yRatio
                     val y0 = srcY.toInt().coerceIn(0, mlH - 1)
                     val y1 = min(y0 + 1, mlH - 1)

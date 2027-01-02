@@ -155,8 +155,9 @@ fun AppUpdateDialog(
                         maxLines = if (isExpanded) Int.MAX_VALUE else 3,
                         overflow = TextOverflow.Ellipsis,
                         onTextLayout = { layoutResult ->
-                            if (!isExpanded && layoutResult.hasVisualOverflow) {
-                                canExpand = true
+                            if (!isExpanded) {
+                                val next = layoutResult.hasVisualOverflow
+                                if (canExpand != next) canExpand = next
                             }
                         }
                     )

@@ -43,7 +43,10 @@ class ProjectRepository(private val context: Context) {
 
     private fun writeProjectsLocked(projects: List<WallpaperProject>) {
         val tmp = File(context.filesDir, "projects.json.tmp")
-        tmp.writeText(json.encodeToString(projects))
+        tmp.outputStream().use { out ->
+            out.write(json.encodeToString(projects).toByteArray(Charsets.UTF_8))
+            out.fd.sync()
+        }
         val target = storageFile
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
@@ -131,9 +134,11 @@ class ProjectRepository(private val context: Context) {
             depthMapPath = copiedDepthMap
         )
         val thumbPath = renderProjectThumbnail(context, localData, config)?.let { bmp ->
-            val path = FileManager.saveThumbnail(context, bmp)
-            bmp.recycle()
-            path
+            try {
+                FileManager.saveThumbnail(context, bmp)
+            } finally {
+                bmp.recycle()
+            }
         }
         val encodedConfig = WallpaperProject.encodeConfig(config)
         val project = WallpaperProject(
@@ -151,19 +156,28 @@ class ProjectRepository(private val context: Context) {
             originalConfigJson = encodedConfig
         )
         var replacedProject: WallpaperProject? = null
-        mutex.withLock {
-            val existing = readProjectsLocked()
-            val prevIdx = existing.indexOfFirst { it.id == ACTIVE_EXPLORE_PROJECT_ID }
-            if (prevIdx >= 0) {
-                replacedProject = existing.removeAt(prevIdx)
+        try {
+            mutex.withLock {
+                val existing = readProjectsLocked()
+                val prevIdx = existing.indexOfFirst { it.id == ACTIVE_EXPLORE_PROJECT_ID }
+                if (prevIdx >= 0) {
+                    replacedProject = existing.removeAt(prevIdx)
+                }
+                val list = if (setAsActive) {
+                    existing.map { it.copy(isActive = false) }.toMutableList()
+                } else {
+                    existing
+                }
+                list.add(project)
+                writeProjectsLocked(list)
             }
-            val list = if (setAsActive) {
-                existing.map { it.copy(isActive = false) }.toMutableList()
-            } else {
-                existing
-            }
-            list.add(project)
-            writeProjectsLocked(list)
+        } catch (e: Exception) {
+            if (thumbPath != null) FileManager.deleteImage(thumbPath)
+            if (copiedOriginal != originalPath) FileManager.deleteImage(copiedOriginal)
+            if (copiedForeground != foregroundPath) FileManager.deleteImage(copiedForeground)
+            if (copiedInpainted != inpaintedPath) FileManager.deleteImage(copiedInpainted)
+            if (copiedDepthMap != depthMapPath) FileManager.deleteImage(copiedDepthMap)
+            throw e
         }
         replacedProject?.let { old ->
             if (old.thumbnailPath != thumbPath) FileManager.deleteImage(old.thumbnailPath)
@@ -199,12 +213,6 @@ class ProjectRepository(private val context: Context) {
     suspend fun getProject(id: String): WallpaperProject? = withContext(Dispatchers.IO) {
         mutex.withLock {
             readProjectsLocked().firstOrNull { it.id == id }
-        }
-    }
-
-    suspend fun getActiveProject(): WallpaperProject? = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            readProjectsLocked().firstOrNull { it.isActive }
         }
     }
 

@@ -1170,4 +1170,4 @@ fun ColorPickerBottomSheet(
     }
 }
 
-private fun formatHex(argb: Int): String = String.format("#%06X", 0xFFFFFF and argb)
+private fun formatHex(argb: Int): String = String.format(java.util.Locale.US, "#%06X", 0xFFFFFF and argb)

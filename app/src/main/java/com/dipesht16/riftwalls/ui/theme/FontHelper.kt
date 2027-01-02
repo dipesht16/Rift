@@ -289,50 +289,32 @@ object FontHelper {
         return deleted
     }
 
-    private val typefaceCache = LruCache<String, Typeface>(48)
-    private val composeFontCache = LruCache<String, FontFamily>(48)
+    private val typefaceCache = LruCache<String, Typeface>(128)
+    private val composeFontCache = LruCache<String, FontFamily>(128)
 
     @Volatile
     private var cachedCatalog: List<FontFamilyGroup>? = null
+
+    @Volatile
+    private var cachedBundledCatalog: List<FontFamilyGroup>? = null
 
     fun getFontCatalog(context: Context): List<FontFamilyGroup> {
         cachedCatalog?.let { return it }
         synchronized(this) {
             cachedCatalog?.let { return it }
-            val built = buildCatalog(context.applicationContext)
-            cachedCatalog = built
-            return built
-        }
-    }
-
-    fun findFamilyForFontId(context: Context, fontId: String): FontFamilyGroup? {
-        val catalog = getFontCatalog(context)
-        return catalog.firstOrNull { group ->
-            group.variants.any { it.id == fontId }
-        }
-    }
-
-    private fun buildCatalog(context: Context): List<FontFamilyGroup> {
-        val assetFiles = collectFontAssets(context, "fonts")
-            .filter { hasClockDigits(context, it) }
-            .sortedBy { it.lowercase() }
-
-        val grouped = linkedMapOf<String, MutableList<Pair<String, String>>>()
-        val tallGrouped = linkedMapOf<String, MutableList<Pair<String, String>>>()
-
-        for (assetPath in assetFiles) {
-            val fileName = assetPath.substringAfterLast('/')
-            val (family, variant) = classifyFontFile(fileName)
-            if (assetPath.startsWith("fonts/tall/", ignoreCase = true)) {
-                tallGrouped.getOrPut(family) { mutableListOf() }.add(variant to assetPath)
-            } else {
-                grouped.getOrPut(family) { mutableListOf() }.add(variant to assetPath)
+            val appCtx = context.applicationContext
+            val bundled = cachedBundledCatalog ?: buildBundledCatalog(appCtx).also {
+                cachedBundledCatalog = it
             }
+            val custom = buildCustomFontGroups(appCtx)
+            val combined = if (custom.isEmpty()) bundled else custom + bundled
+            cachedCatalog = combined
+            return combined
         }
+    }
 
+    private fun buildCustomFontGroups(context: Context): List<FontFamilyGroup> {
         val groups = mutableListOf<FontFamilyGroup>()
-
-        // 0. User-imported custom fonts first (newest first)
         val usedCustomNames = mutableSetOf<String>()
         val customFiles = (getCustomFontsDir(context).listFiles() ?: emptyArray())
             .filter { f ->
@@ -363,6 +345,28 @@ object FontHelper {
                 )
             )
         }
+        return groups
+    }
+
+    private fun buildBundledCatalog(context: Context): List<FontFamilyGroup> {
+        val assetFiles = collectFontAssets(context, "fonts")
+            .filter { hasClockDigits(context, it) }
+            .sortedBy { it.lowercase() }
+
+        val grouped = linkedMapOf<String, MutableList<Pair<String, String>>>()
+        val tallGrouped = linkedMapOf<String, MutableList<Pair<String, String>>>()
+
+        for (assetPath in assetFiles) {
+            val fileName = assetPath.substringAfterLast('/')
+            val (family, variant) = classifyFontFile(fileName)
+            if (assetPath.startsWith("fonts/tall/", ignoreCase = true)) {
+                tallGrouped.getOrPut(family) { mutableListOf() }.add(variant to assetPath)
+            } else {
+                grouped.getOrPut(family) { mutableListOf() }.add(variant to assetPath)
+            }
+        }
+
+        val groups = mutableListOf<FontFamilyGroup>()
 
         // 1. Open-Source Google & System fonts first
         for (name in googleFontNames) {

@@ -1511,14 +1511,27 @@ fun FontFamilyPickerSection(
     }
     val activeVariant = selectedFamilyGroup?.variants?.firstOrNull { it.id == selectedFontId }
         ?: selectedFamilyGroup?.defaultVariant
-    val activeFontFamily = remember(selectedFontId, customFontsVersion) {
-        FontHelper.getComposeFontFamily(context, selectedFontId)
+    val activeFontFamily by androidx.compose.runtime.produceState<androidx.compose.ui.text.font.FontFamily>(
+        initialValue = androidx.compose.ui.text.font.FontFamily.Default,
+        key1 = selectedFontId,
+        key2 = customFontsVersion
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            FontHelper.getComposeFontFamily(context, selectedFontId)
+        }
     }
-    val activeDisplayText = remember(selectedFontId, previewText, customFontsVersion) {
-        if (previewText.contains(':') && !FontHelper.hasGlyph(context, selectedFontId, ':')) {
-            previewText.replace(":", " ").replace(Regex("\\s+"), " ").trim()
-        } else {
-            previewText
+    val activeDisplayText by androidx.compose.runtime.produceState(
+        initialValue = previewText,
+        key1 = selectedFontId,
+        key2 = previewText,
+        key3 = customFontsVersion
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (previewText.contains(':') && !FontHelper.hasGlyph(context, selectedFontId, ':')) {
+                previewText.replace(":", " ").replace(Regex("\\s+"), " ").trim()
+            } else {
+                previewText
+            }
         }
     }
     val isActiveFav = selectedFamilyGroup?.variants?.any { it.id in favoriteIds } == true

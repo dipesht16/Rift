@@ -154,6 +154,7 @@ fun MaskEditorScreen(
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var maskBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isImagesLoaded by remember { mutableStateOf(false) }
+    var imageLoadFailed by remember(originalImagePath) { mutableStateOf(false) }
     var isGenerating by remember { mutableStateOf(false) }
     var isProcessingCircle by remember { mutableStateOf(false) }
 
@@ -197,6 +198,7 @@ fun MaskEditorScreen(
             originalBitmap = loadedOrig
             maskBitmap = loadedMask
             isImagesLoaded = loadedOrig != null
+            imageLoadFailed = loadedOrig == null
             assigned = true
             val recycleHandler = android.os.Handler(android.os.Looper.getMainLooper())
             if (prevOrig != null && prevOrig !== loadedOrig && !prevOrig.isRecycled) {
@@ -271,7 +273,21 @@ fun MaskEditorScreen(
     ) { _ ->
         if (!isImagesLoaded) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = AppColors.AccentGold)
+                if (imageLoadFailed) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Could not load image",
+                            color = AppColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        TextButton(onClick = onCancel) {
+                            Text("Back", color = AppColors.AccentGold)
+                        }
+                    }
+                } else {
+                    CircularProgressIndicator(color = AppColors.AccentGold)
+                }
             }
             return@Scaffold
         }
@@ -758,7 +774,7 @@ fun MaskEditorScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "${brushSizeDp.roundToInt()} px",
+                                        text = "${brushSizeDp.roundToInt()} dp",
                                         color = AppColors.TextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -782,7 +798,7 @@ fun MaskEditorScreen(
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = "${featherDp.roundToInt()} ft",
+                                        text = "${featherDp.roundToInt()} dp",
                                         color = AppColors.TextPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -869,8 +885,9 @@ fun MaskEditorScreen(
                         backdrop = backdrop,
                         useOpticalLens = useOpticalLens
                     ) {
+                        val canMutateEdits = !isGenerating && !isProcessingCircle
                         IconButton(
-                            enabled = edits.isNotEmpty(),
+                            enabled = canMutateEdits && edits.isNotEmpty(),
                             onClick = {
                                 if (edits.isNotEmpty()) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -882,12 +899,12 @@ fun MaskEditorScreen(
                             Icon(
                                 Icons.AutoMirrored.Rounded.Undo,
                                 contentDescription = "Undo",
-                                tint = if (edits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
+                                tint = if (canMutateEdits && edits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
-                            enabled = redoEdits.isNotEmpty(),
+                            enabled = canMutateEdits && redoEdits.isNotEmpty(),
                             onClick = {
                                 if (redoEdits.isNotEmpty()) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -899,11 +916,12 @@ fun MaskEditorScreen(
                             Icon(
                                 Icons.AutoMirrored.Rounded.Redo,
                                 contentDescription = "Redo",
-                                tint = if (redoEdits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
+                                tint = if (canMutateEdits && redoEdits.isNotEmpty()) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
+                            enabled = canMutateEdits && (edits.isNotEmpty() || redoEdits.isNotEmpty()),
                             onClick = {
                                 if (edits.isNotEmpty() || redoEdits.isNotEmpty()) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -916,7 +934,7 @@ fun MaskEditorScreen(
                             Icon(
                                 Icons.Rounded.Refresh,
                                 contentDescription = "Reset Strokes",
-                                tint = AppColors.TextPrimary,
+                                tint = if (canMutateEdits && (edits.isNotEmpty() || redoEdits.isNotEmpty())) AppColors.TextPrimary else AppColors.TextMuted.copy(alpha = 0.45f),
                                 modifier = Modifier.size(19.dp)
                             )
                         }

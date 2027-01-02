@@ -478,13 +478,19 @@ fun StudioScreen(
                     depthMapPath = wallpaperData.depthMapPath,
                     configJson = WallpaperProject.encodeConfig(wallpaperConfig)
                 )
-                scope.launch {
-                    try {
-                        repo.saveProject(updated)
-                        onProjectSaved()
-                    } catch (_: Exception) {
+                val isGeneratingNow = isLoading || isSaving
+                if (!isGeneratingNow) {
+                    isSaving = true
+                    scope.launch {
+                        try {
+                            repo.saveProject(updated)
+                            onProjectSaved()
+                        } catch (_: Exception) {
+                        } finally {
+                            isSaving = false
+                        }
+                        onBack()
                     }
-                    onBack()
                 }
                 return
             }
@@ -1008,7 +1014,7 @@ fun StudioScreen(
                 ) {
                     // Top Nested Rounded Box: Silky Native Swipeable Liquid Glass Tab Bar
                     val activeBounds = tabBounds[selectedTabIndex] ?: (0f to 0f)
-                    val animatedPillX by animateFloatAsState(
+                    val pillXState = animateFloatAsState(
                         targetValue = activeBounds.first,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1016,7 +1022,7 @@ fun StudioScreen(
                         ),
                         label = "pillX"
                     )
-                    val animatedPillWidth by animateFloatAsState(
+                    val pillWidthState = animateFloatAsState(
                         targetValue = activeBounds.second,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioNoBouncy,
@@ -1041,54 +1047,57 @@ fun StudioScreen(
                             )
                             .clip(innerShape)
                             .onPlaced { tabViewportWidthPx = it.size.width.toFloat() }
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        0f to Color.Transparent,
-                                        0.04f to Color.Black,
-                                        0.96f to Color.Black,
-                                        1f to Color.Transparent
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            0f to Color.Transparent,
+                                            0.04f to Color.Black,
+                                            0.96f to Color.Black,
+                                            1f to Color.Transparent
+                                        ),
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
                                 .horizontalScroll(tabScrollState)
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            // Sliding Liquid Glass Active Pill
-                            if (animatedPillWidth > 0f) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(animatedPillX.roundToInt(), 0) }
-                                        .width(with(density) { animatedPillWidth.toDp() })
-                                        .height(34.dp)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.20f),
-                                                    Color.White.copy(alpha = 0.08f)
-                                                )
-                                            ),
-                                            RoundedCornerShape(15.dp)
-                                        )
-                                        .border(
-                                            width = 0.8.dp,
-                                            brush = Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.45f),
-                                                    Color.White.copy(alpha = 0.14f)
-                                                )
-                                            ),
-                                            shape = RoundedCornerShape(15.dp)
-                                        )
-                                )
-                            }
+                            // Sliding Liquid Glass Active Pill (deferred to layout/graphicsLayer)
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(pillXState.value.roundToInt(), 0) }
+                                    .width(with(density) { activeBounds.second.toDp() })
+                                    .height(34.dp)
+                                    .graphicsLayer {
+                                        val w = pillWidthState.value
+                                        alpha = if (w > 0f) 1f else 0f
+                                        scaleX = if (activeBounds.second > 0f) (w / activeBounds.second) else 1f
+                                    }
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.20f),
+                                                Color.White.copy(alpha = 0.08f)
+                                            )
+                                        ),
+                                        RoundedCornerShape(15.dp)
+                                    )
+                                    .border(
+                                        width = 0.8.dp,
+                                        brush = Brush.verticalGradient(
+                                            listOf(
+                                                Color.White.copy(alpha = 0.45f),
+                                                Color.White.copy(alpha = 0.14f)
+                                            )
+                                        ),
+                                        shape = RoundedCornerShape(15.dp)
+                                    )
+                            )
 
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1412,7 +1421,7 @@ fun StudioScreen(
             },
             text = {
                 Text(
-                    "To prevent your device from pausing the live wallpaper clock in the background, allow Shift to run without battery restrictions.",
+                    "To prevent your device from pausing the live wallpaper clock in the background, allow Rift Walls to run without battery restrictions.",
                     color = AppColors.TextSecondary
                 )
             },
@@ -1421,7 +1430,6 @@ fun StudioScreen(
                     onClick = {
                         showBatteryOptDialog = false
                         BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
-                        launchWallpaperPicker()
                     }
                 ) {
                     Text("Allow", color = AppColors.AccentGold, fontWeight = FontWeight.Bold)

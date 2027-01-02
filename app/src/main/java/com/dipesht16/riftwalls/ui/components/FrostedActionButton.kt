@@ -35,7 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -50,7 +50,10 @@ import com.dipesht16.riftwalls.ui.theme.AppColors
 import com.kyant.backdrop.Backdrop
 
 @Composable
-fun AuroraMeshBackground(modifier: Modifier = Modifier) {
+fun AuroraMeshBackground(
+    modifier: Modifier = Modifier,
+    animate: Boolean = false
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var isResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -67,7 +70,8 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val (drift1State, drift2State) = if (isResumed) {
+    val shouldAnimate = animate && isResumed
+    val (drift1State, drift2State) = if (shouldAnimate) {
         val infiniteTransition = rememberInfiniteTransition(label = "auroraMesh")
         val d1 = infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -107,31 +111,59 @@ fun AuroraMeshBackground(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .drawBehind {
-                val d1 = drift1State.value
-                val d2 = drift2State.value
-                drawRect(primaryBg)
-                drawRect(
-                    Brush.radialGradient(
-                        colors = c1,
-                        center = Offset(180f + d1 * 240f, 320f + d2 * 220f),
-                        radius = 780f
-                    )
+            .drawWithCache {
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                val r1 = w * 0.72f
+                val r2 = w * 0.76f
+                val r3 = w * 0.68f
+                val staticB1 = Brush.radialGradient(
+                    colors = c1,
+                    center = Offset(w * 0.28f, h * 0.22f),
+                    radius = r1
                 )
-                drawRect(
-                    Brush.radialGradient(
-                        colors = c2,
-                        center = Offset(860f - d2 * 260f, 1180f - d1 * 200f),
-                        radius = 820f
-                    )
+                val staticB2 = Brush.radialGradient(
+                    colors = c2,
+                    center = Offset(w * 0.70f, h * 0.56f),
+                    radius = r2
                 )
-                drawRect(
-                    Brush.radialGradient(
-                        colors = c3,
-                        center = Offset(420f + d2 * 200f, 1680f - d1 * 180f),
-                        radius = 720f
-                    )
+                val staticB3 = Brush.radialGradient(
+                    colors = c3,
+                    center = Offset(w * 0.48f, h * 0.84f),
+                    radius = r3
                 )
+                onDrawBehind {
+                    drawRect(primaryBg)
+                    if (!shouldAnimate) {
+                        drawRect(staticB1)
+                        drawRect(staticB2)
+                        drawRect(staticB3)
+                    } else {
+                        val d1 = drift1State.value
+                        val d2 = drift2State.value
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = c1,
+                                center = Offset(w * (0.16f + d1 * 0.22f), h * (0.16f + d2 * 0.12f)),
+                                radius = r1
+                            )
+                        )
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = c2,
+                                center = Offset(w * (0.80f - d2 * 0.22f), h * (0.62f - d1 * 0.12f)),
+                                radius = r2
+                            )
+                        )
+                        drawRect(
+                            Brush.radialGradient(
+                                colors = c3,
+                                center = Offset(w * (0.38f + d2 * 0.20f), h * (0.88f - d1 * 0.10f)),
+                                radius = r3
+                            )
+                        )
+                    }
+                }
             }
     )
 }

@@ -53,8 +53,19 @@ import kotlin.math.exp
 
 class DepthWallpaperService : WallpaperService() {
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            ClockGlassRenderer.clearCache()
+        }
+    }
+
     override fun onCreateEngine(): Engine {
         return DepthWallpaperEngine()
+    }
+
+    companion object {
+        private val FALLBACK_BG_COLOR = Color.parseColor("#121212")
     }
 
     inner class DepthWallpaperEngine : Engine(), SharedPreferences.OnSharedPreferenceChangeListener {
@@ -306,10 +317,13 @@ class DepthWallpaperService : WallpaperService() {
                         }
                         stopWakeLoop()
                         pendingWakeOnVisible = false
-                        // Keep the normal minute redraw running after unlocking
-                        handler.removeCallbacks(updateRunnable)
-                        handler.post(updateRunnable)
                         triggerUnlockTransition()
+                        handler.removeCallbacks(updateRunnable)
+                        if (isUnlockAnimating || isWakeAnimating) {
+                            scheduleNextUpdate()
+                        } else {
+                            handler.post(updateRunnable)
+                        }
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         if (isVisible) {
@@ -318,6 +332,16 @@ class DepthWallpaperService : WallpaperService() {
                         } else {
                             pendingWakeOnVisible = true
                         }
+                    }
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        if (powerManager?.isPowerSaveMode == true) {
+                            stopWakeLoop()
+                            stopMotionLoop()
+                            unregisterGyroSensor()
+                        } else if (isVisible) {
+                            updateGyroRegistration()
+                        }
+                        drawWallpaper()
                     }
                     Intent.ACTION_SCREEN_OFF -> {
                         isUnlockAnimating = false
@@ -340,6 +364,8 @@ class DepthWallpaperService : WallpaperService() {
                     }
                 }
                 if (intent?.action != Intent.ACTION_SCREEN_OFF &&
+                    intent?.action != Intent.ACTION_USER_PRESENT &&
+                    intent?.action != PowerManager.ACTION_POWER_SAVE_MODE_CHANGED &&
                     (config.liveDisplayTarget != "both" || isUnlockAnimating || isWakeAnimating)
                 ) {
                     drawWallpaper()
@@ -423,6 +449,7 @@ class DepthWallpaperService : WallpaperService() {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_UNLOCKED)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             }
             androidx.core.content.ContextCompat.registerReceiver(
                 this@DepthWallpaperService,
@@ -431,6 +458,17 @@ class DepthWallpaperService : WallpaperService() {
                 androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
             )
             loadConfigAndBitmaps()
+        }
+
+        override fun onSurfaceDestroyed(holder: SurfaceHolder?) {
+            super.onSurfaceDestroyed(holder)
+            stopWakeLoop()
+            stopMotionLoop()
+            unregisterGyroSensor()
+            handler.removeCallbacks(updateRunnable)
+            handler.removeCallbacks(midnightRunnable)
+            loadJob?.cancel()
+            loadJob = null
         }
 
         override fun onDestroy() {
@@ -447,6 +485,7 @@ class DepthWallpaperService : WallpaperService() {
             loadJob?.cancel()
             serviceScope.cancel()
             recycleBitmaps()
+            ClockGlassRenderer.clearCache()
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
@@ -617,10 +656,18 @@ class DepthWallpaperService : WallpaperService() {
             drawWallpaper()
         }
 
+        private var prefsReloadRunnable: Runnable? = null
+
         override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
-            loadConfigAndBitmaps()
-            updateGyroRegistration()
-            drawWallpaper()
+            prefsReloadRunnable?.let { handler.removeCallbacks(it) }
+            val r = Runnable {
+                prefsReloadRunnable = null
+                loadConfigAndBitmaps()
+                updateGyroRegistration()
+                drawWallpaper()
+            }
+            prefsReloadRunnable = r
+            handler.postDelayed(r, 40L)
         }
 
         private fun resolveClockTypeface(): Typeface {
@@ -665,17 +712,20 @@ class DepthWallpaperService : WallpaperService() {
             while (stickerIterator.hasNext()) {
                 val entry = stickerIterator.next()
                 if (entry.key !in activeStickerPaths) {
-                    if (!entry.value.isRecycled) entry.value.recycle()
                     stickerIterator.remove()
                 }
             }
+            val missingStickerPaths = activeStickerPaths.filter {
+                val bmp = stickerBitmaps[it]
+                bmp == null || bmp.isRecycled
+            }
             val (targetW, targetH) = BitmapLoader.resolveQualitySize(this@DepthWallpaperService, canvasWidth, canvasHeight)
-            val useInpaintedBg = config.depthEnabled &&
+            val useInpaintedCandidate = config.depthEnabled &&
                 config.parallaxEnabled &&
                 !config.foregroundPath.isNullOrEmpty() &&
-                !config.inpaintedBackgroundPath.isNullOrEmpty() &&
-                File(config.inpaintedBackgroundPath!!).exists()
-            val targetBgPath = if (useInpaintedBg) config.inpaintedBackgroundPath else config.backgroundPath
+                !config.inpaintedBackgroundPath.isNullOrEmpty()
+            val targetBgPath = if (useInpaintedCandidate) config.inpaintedBackgroundPath else config.backgroundPath
+            val fallbackBgPath = config.backgroundPath
             val targetHomeBgPath = config.homeBackgroundPath
             val targetFgPath = if (config.depthEnabled) config.foregroundPath else null
             val allowRelief = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -684,8 +734,7 @@ class DepthWallpaperService : WallpaperService() {
             val targetDepthPath = if (
                 allowRelief &&
                 config.depthEnabled &&
-                !config.depthMapPath.isNullOrEmpty() &&
-                File(config.depthMapPath!!).exists()
+                !config.depthMapPath.isNullOrEmpty()
             ) {
                 config.depthMapPath
             } else null
@@ -693,30 +742,24 @@ class DepthWallpaperService : WallpaperService() {
             val revisionChanged = config.wallpaperRevision != 0L && config.wallpaperRevision != loadedRevision
 
             // Always clear any layer that is no longer present in the new wallpaper config
-            // so switching from Wallpaper A -> Wallpaper B never leaves stale cutouts/layers behind.
+            // (drop refs on API 26+ instead of immediate recycle() so RenderThread stays safe).
             if (targetBgPath.isNullOrEmpty() && backgroundBitmap != null) {
                 depthParallaxRenderer.release()
-                if (backgroundBitmap?.isRecycled == false) backgroundBitmap?.recycle()
                 backgroundBitmap = null
-                if (blurBackgroundBitmap?.isRecycled == false) blurBackgroundBitmap?.recycle()
                 blurBackgroundBitmap = null
                 loadedBgPath = null
             }
             if (targetHomeBgPath.isNullOrEmpty() && homeBackgroundBitmap != null) {
-                if (homeBackgroundBitmap?.isRecycled == false) homeBackgroundBitmap?.recycle()
                 homeBackgroundBitmap = null
                 loadedHomeBgPath = null
             }
             if (targetFgPath.isNullOrEmpty() && foregroundBitmap != null) {
-                if (foregroundBitmap?.isRecycled == false) foregroundBitmap?.recycle()
                 foregroundBitmap = null
-                if (foregroundShadowBitmap?.isRecycled == false) foregroundShadowBitmap?.recycle()
                 foregroundShadowBitmap = null
                 loadedFgPath = null
             }
             if (targetDepthPath.isNullOrEmpty() && depthMapBitmap != null) {
                 depthParallaxRenderer.release()
-                if (depthMapBitmap?.isRecycled == false) depthMapBitmap?.recycle()
                 depthMapBitmap = null
                 loadedDepthPath = null
             }
@@ -734,7 +777,7 @@ class DepthWallpaperService : WallpaperService() {
                 loadedDepthPath != targetDepthPath || qualityChanged) &&
                 !targetDepthPath.isNullOrEmpty()
 
-            if (!needBg && !needHomeBg && !needFg && !needDepth) {
+            if (!needBg && !needHomeBg && !needFg && !needDepth && missingStickerPaths.isEmpty()) {
                 loadedRevision = config.wallpaperRevision
                 return
             }
@@ -764,100 +807,137 @@ class DepthWallpaperService : WallpaperService() {
             loadJob?.cancel()
             val density = resources.displayMetrics.density
             loadJob = serviceScope.launch {
-                val newBg = if (needBg) {
-                    BitmapLoader.loadOptimizedBitmap(targetBgPath, targetW, targetH)
-                } else null
-                val newBlur = if (needBg && newBg != null && effectivePreset == "high") {
-                    DepthParallaxRenderer.createQuarterResBlur(newBg)
-                } else null
-
-                val newHomeBg = if (needHomeBg) {
-                    BitmapLoader.loadOptimizedBitmap(targetHomeBgPath, targetW, targetH)
-                } else null
-
-                val newFg = if (needFg) {
-                    BitmapLoader.loadOptimizedBitmap(targetFgPath, targetW, targetH)
-                } else null
-
-                val newDepth = if (needDepth) {
-                    BitmapLoader.loadOptimizedBitmap(targetDepthPath, 720, 1280)
-                } else null
-
+                var newBg: Bitmap? = null
+                var resolvedBgPath: String? = null
+                var newBlur: Bitmap? = null
+                var newHomeBg: Bitmap? = null
+                var newFg: Bitmap? = null
+                var newDepth: Bitmap? = null
                 var newShadow: Bitmap? = null
                 var newShadowOffsetX = 0f
                 var newShadowOffsetY = 0f
-                if (newFg != null) {
-                    try {
-                        val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                            maskFilter = BlurMaskFilter(12f * density, BlurMaskFilter.Blur.NORMAL)
-                        }
-                        val offsetXY = IntArray(2)
-                        newShadow = newFg.extractAlpha(blurPaint, offsetXY)
-                        newShadowOffsetX = offsetXY[0].toFloat()
-                        newShadowOffsetY = offsetXY[1].toFloat() + 4f * density
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed to create foreground shadow", e)
-                    }
-                }
-
-                withContext(Dispatchers.Main) {
-                    loadingWidth = 0
-                    loadingHeight = 0
-                    val (currentTargetW, currentTargetH) = BitmapLoader.resolveQualitySize(
-                        this@DepthWallpaperService, canvasWidth, canvasHeight
-                    )
-                    if (targetW != currentTargetW || targetH != currentTargetH) {
-                        newBg?.recycle()
-                        newBlur?.recycle()
-                        newHomeBg?.recycle()
-                        newFg?.recycle()
-                        newDepth?.recycle()
-                        newShadow?.recycle()
-                        return@withContext
-                    }
-                    if (needBg || needDepth) {
-                        depthParallaxRenderer.release()
-                    }
+                val loadedStickers = HashMap<String, Bitmap>()
+                try {
                     if (needBg) {
-                        if (backgroundBitmap?.isRecycled == false) backgroundBitmap?.recycle()
-                        backgroundBitmap = newBg
-                        if (blurBackgroundBitmap?.isRecycled == false) blurBackgroundBitmap?.recycle()
-                        blurBackgroundBitmap = newBlur
-                        loadedBgPath = if (newBg != null) targetBgPath else null
+                        val effectiveBgPath = if (useInpaintedCandidate && !targetBgPath.isNullOrEmpty() && File(targetBgPath).exists()) {
+                            targetBgPath
+                        } else fallbackBgPath
+                        resolvedBgPath = effectiveBgPath
+                        newBg = BitmapLoader.loadOptimizedBitmap(effectiveBgPath, targetW, targetH)
                     }
+                    newBlur = if (needBg && newBg != null && effectivePreset == "high") {
+                        DepthParallaxRenderer.createQuarterResBlur(newBg)
+                    } else null
+
                     if (needHomeBg) {
-                        if (homeBackgroundBitmap?.isRecycled == false) homeBackgroundBitmap?.recycle()
-                        homeBackgroundBitmap = newHomeBg
-                        loadedHomeBgPath = if (newHomeBg != null) targetHomeBgPath else null
+                        newHomeBg = BitmapLoader.loadOptimizedBitmap(
+                            targetHomeBgPath,
+                            targetW,
+                            targetH,
+                            preferredConfig = Bitmap.Config.RGB_565
+                        )
                     }
+
                     if (needFg) {
-                        if (foregroundBitmap?.isRecycled == false) foregroundBitmap?.recycle()
-                        foregroundBitmap = newFg
-                        if (foregroundShadowBitmap?.isRecycled == false) foregroundShadowBitmap?.recycle()
-                        foregroundShadowBitmap = newShadow
-                        shadowOffsetX = newShadowOffsetX
-                        shadowOffsetY = newShadowOffsetY
-                        shadowSrcWidth = newFg?.width ?: 0
-                        shadowSrcHeight = newFg?.height ?: 0
-                        loadedFgPath = if (newFg != null) targetFgPath else null
+                        newFg = BitmapLoader.loadOptimizedBitmap(targetFgPath, targetW, targetH)
                     }
-                    if (needDepth) {
-                        if (depthMapBitmap?.isRecycled == false) depthMapBitmap?.recycle()
-                        depthMapBitmap = newDepth
-                        loadedDepthPath = if (newDepth != null) targetDepthPath else null
+
+                    if (needDepth && !targetDepthPath.isNullOrEmpty() && File(targetDepthPath).exists()) {
+                        newDepth = BitmapLoader.loadOptimizedBitmap(targetDepthPath, 720, 1280)
                     }
-                    loadedWidth = targetW
-                    loadedHeight = targetH
-                    loadedQualityPreset = qualityPreset
-                    loadedRevision = config.wallpaperRevision
-                    if (needBg || needHomeBg) {
-                        cachedWallpaperColors = null
-                        cachedColorsKey = null
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                            notifyColorsChanged()
+
+                    for (sPath in missingStickerPaths) {
+                        try {
+                            val file = File(sPath)
+                            if (!file.exists()) continue
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(sPath, bounds)
+                            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
+                            var sample = 1
+                            while (bounds.outWidth / sample > 768 || bounds.outHeight / sample > 768) {
+                                sample *= 2
+                            }
+                            BitmapFactory.decodeFile(
+                                sPath,
+                                BitmapFactory.Options().apply { inSampleSize = sample }
+                            )?.let { loadedStickers[sPath] = it }
+                        } catch (_: Exception) {
                         }
                     }
-                    drawWallpaper()
+
+                    if (newFg != null) {
+                        try {
+                            val qW = (newFg.width / 4).coerceAtLeast(1)
+                            val qH = (newFg.height / 4).coerceAtLeast(1)
+                            val smallFg = Bitmap.createScaledBitmap(newFg, qW, qH, true)
+                            val blurPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                maskFilter = BlurMaskFilter((12f * density * 0.25f).coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+                            }
+                            val offsetXY = IntArray(2)
+                            newShadow = smallFg.extractAlpha(blurPaint, offsetXY)
+                            newShadowOffsetX = offsetXY[0] * 4f
+                            newShadowOffsetY = offsetXY[1] * 4f + 4f * density
+                            if (smallFg !== newFg) smallFg.recycle()
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to create foreground shadow", e)
+                        }
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        val (currentTargetW, currentTargetH) = BitmapLoader.resolveQualitySize(
+                            this@DepthWallpaperService, canvasWidth, canvasHeight
+                        )
+                        if (targetW != currentTargetW || targetH != currentTargetH) {
+                            return@withContext
+                        }
+                        if (needBg || needDepth) {
+                            depthParallaxRenderer.release()
+                        }
+                        if (needBg) {
+                            backgroundBitmap = newBg
+                            blurBackgroundBitmap = newBlur
+                            loadedBgPath = if (newBg != null) resolvedBgPath else null
+                        }
+                        if (needHomeBg) {
+                            homeBackgroundBitmap = newHomeBg
+                            loadedHomeBgPath = if (newHomeBg != null) targetHomeBgPath else null
+                        }
+                        if (needFg) {
+                            foregroundBitmap = newFg
+                            foregroundShadowBitmap = newShadow
+                            shadowOffsetX = newShadowOffsetX
+                            shadowOffsetY = newShadowOffsetY
+                            shadowSrcWidth = (newFg?.width ?: 0)
+                            shadowSrcHeight = (newFg?.height ?: 0)
+                            loadedFgPath = if (newFg != null) targetFgPath else null
+                        }
+                        if (needDepth) {
+                            depthMapBitmap = newDepth
+                            loadedDepthPath = if (newDepth != null) targetDepthPath else null
+                        }
+                        if (loadedStickers.isNotEmpty()) {
+                            stickerBitmaps.putAll(loadedStickers)
+                        }
+                        loadedWidth = targetW
+                        loadedHeight = targetH
+                        loadedQualityPreset = qualityPreset
+                        loadedRevision = config.wallpaperRevision
+                        if (needBg || needHomeBg) {
+                            cachedWallpaperColors = null
+                            cachedColorsKey = null
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                notifyColorsChanged()
+                            }
+                        }
+                        drawWallpaper()
+                    }
+                } finally {
+                    withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                        if (loadingWidth == targetW && loadingHeight == targetH) {
+                            loadingWidth = 0
+                            loadingHeight = 0
+                        }
+                    }
                 }
             }
         }
@@ -922,21 +1002,14 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         private fun recycleBitmaps() {
-            backgroundBitmap?.let { if (!it.isRecycled) it.recycle() }
             backgroundBitmap = null
-            blurBackgroundBitmap?.let { if (!it.isRecycled) it.recycle() }
             blurBackgroundBitmap = null
-            homeBackgroundBitmap?.let { if (!it.isRecycled) it.recycle() }
             homeBackgroundBitmap = null
-            foregroundBitmap?.let { if (!it.isRecycled) it.recycle() }
             foregroundBitmap = null
-            foregroundShadowBitmap?.let { if (!it.isRecycled) it.recycle() }
             foregroundShadowBitmap = null
-            depthMapBitmap?.let { if (!it.isRecycled) it.recycle() }
             depthMapBitmap = null
             depthParallaxRenderer.release()
             loadedDepthPath = null
-            stickerBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
             stickerBitmaps.clear()
             loadedBgPath = null
             loadedHomeBgPath = null
@@ -975,7 +1048,8 @@ class DepthWallpaperService : WallpaperService() {
 
             val isLocked = keyguardManager?.isKeyguardLocked ?: false
             val needBgNow = !::config.isInitialized ||
-                (!config.backgroundPath.isNullOrEmpty() && (backgroundBitmap == null || backgroundBitmap?.isRecycled == true))
+                ((!config.backgroundPath.isNullOrEmpty() || !config.inpaintedBackgroundPath.isNullOrEmpty()) &&
+                    (backgroundBitmap == null || backgroundBitmap?.isRecycled == true))
             val needHomeBgNow = ::config.isInitialized && !isLocked &&
                 !config.homeBackgroundPath.isNullOrEmpty() && (homeBackgroundBitmap == null || homeBackgroundBitmap?.isRecycled == true)
             val needFgNow = ::config.isInitialized && config.depthEnabled &&
@@ -1519,7 +1593,7 @@ class DepthWallpaperService : WallpaperService() {
             val bg = backgroundBitmap
             if (bg != null && !bg.isRecycled) {
                 if (alpha < 0.999f) {
-                    canvas.drawColor(Color.parseColor("#121212"))
+                    canvas.drawColor(FALLBACK_BG_COLOR)
                 }
                 canvas.save()
                 val scale = photoScaleOverride * extraScale
@@ -1568,7 +1642,7 @@ class DepthWallpaperService : WallpaperService() {
                 }
                 canvas.restore()
             } else {
-                canvas.drawColor(Color.parseColor("#121212"))
+                canvas.drawColor(FALLBACK_BG_COLOR)
             }
         }
 
@@ -1590,24 +1664,7 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         private fun resolveStickerBitmap(path: String): Bitmap? {
-            stickerBitmaps[path]?.let { if (!it.isRecycled) return it }
-            return try {
-                val file = File(path)
-                if (!file.exists()) return null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(path, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-                var sample = 1
-                while (bounds.outWidth / sample > 768 || bounds.outHeight / sample > 768) {
-                    sample *= 2
-                }
-                BitmapFactory.decodeFile(
-                    path,
-                    BitmapFactory.Options().apply { inSampleSize = sample }
-                )?.also { stickerBitmaps[path] = it }
-            } catch (_: Exception) {
-                null
-            }
+            return stickerBitmaps[path]?.takeIf { !it.isRecycled }
         }
 
         private fun drawForeground(

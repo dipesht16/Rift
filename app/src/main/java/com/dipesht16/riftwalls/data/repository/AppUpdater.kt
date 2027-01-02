@@ -67,8 +67,17 @@ object AppUpdater {
 
         if (!forceRefresh && !cachedJson.isNullOrBlank() && (now - lastCheckedMs) in 0 until AUTO_CHECK_COOLDOWN_MS) {
             return@withContext runCatching {
-                evaluateUpdateInfo(json.decodeFromString<AppUpdateInfo>(cachedJson), currentVersionCode)
+                evaluateUpdateInfo(
+                    context = context,
+                    info = json.decodeFromString<AppUpdateInfo>(cachedJson),
+                    currentVersionCode = currentVersionCode,
+                    allowNetworkNotes = false
+                )
             }.getOrDefault(UpdateCheckResult.Error)
+        }
+
+        if (!com.dipesht16.riftwalls.data.service.NetworkHelper.isOnline(context)) {
+            return@withContext UpdateCheckResult.Error
         }
 
         val savedEtag = if (!forceRefresh && !cachedJson.isNullOrBlank()) {
@@ -81,6 +90,7 @@ object AppUpdater {
             requestMethod = "GET"
             connectTimeout = 8000
             readTimeout = 8000
+            setRequestProperty("User-Agent", "RiftWalls-Android/${BuildConfig.VERSION_NAME}")
             if (!savedEtag.isNullOrBlank()) {
                 setRequestProperty("If-None-Match", savedEtag)
             }
@@ -91,7 +101,7 @@ object AppUpdater {
                     if (cachedJson.isNullOrBlank()) return@withContext UpdateCheckResult.Error
                     prefs.edit().putLong(KEY_LAST_CHECKED_MS, now).apply()
                     val info = json.decodeFromString<AppUpdateInfo>(cachedJson)
-                    evaluateUpdateInfo(info, currentVersionCode)
+                    evaluateUpdateInfo(context, info, currentVersionCode, allowNetworkNotes = false)
                 }
                 in 200..299 -> {
                     val raw = conn.inputStream.bufferedReader().use { it.readText() }
@@ -106,9 +116,12 @@ object AppUpdater {
                         editor.remove(KEY_LAST_ETAG)
                     }
                     editor.apply()
-                    evaluateUpdateInfo(info, currentVersionCode)
+                    evaluateUpdateInfo(context, info, currentVersionCode, allowNetworkNotes = true)
                 }
-                else -> UpdateCheckResult.Error
+                else -> {
+                    runCatching { conn.errorStream?.use { it.readBytes() } }
+                    UpdateCheckResult.Error
+                }
             }
         } catch (_: Exception) {
             UpdateCheckResult.Error
@@ -117,7 +130,12 @@ object AppUpdater {
         }
     }
 
-    private fun evaluateUpdateInfo(info: AppUpdateInfo, currentVersionCode: Int): UpdateCheckResult {
+    private fun evaluateUpdateInfo(
+        context: Context,
+        info: AppUpdateInfo,
+        currentVersionCode: Int,
+        allowNetworkNotes: Boolean
+    ): UpdateCheckResult {
         return if (info.versionCode > currentVersionCode) {
             val tag = if (info.versionName.startsWith("v", ignoreCase = true)) {
                 info.versionName
@@ -130,7 +148,16 @@ object AppUpdater {
             val resolved = if (hasInlineChangelog) {
                 info
             } else {
-                val releaseNotes = fetchGithubReleaseNotes(info.versionName)
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val notesKey = "cached_notes_${info.versionName}"
+                val cachedNotes = prefs.getString(notesKey, null)
+                val releaseNotes = if (!cachedNotes.isNullOrBlank()) {
+                    cachedNotes
+                } else if (allowNetworkNotes) {
+                    fetchGithubReleaseNotes(info.versionName)?.also {
+                        prefs.edit().putString(notesKey, it).apply()
+                    }
+                } else null
                 if (!releaseNotes.isNullOrBlank()) {
                     info.copy(changelog = releaseNotes)
                 } else {
@@ -151,9 +178,13 @@ object AppUpdater {
             connectTimeout = 5000
             readTimeout = 5000
             setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "RiftWalls-Android/${BuildConfig.VERSION_NAME}")
         }
         return try {
-            if (conn.responseCode !in 200..299) return null
+            if (conn.responseCode !in 200..299) {
+                runCatching { conn.errorStream?.use { it.readBytes() } }
+                return null
+            }
             val bodyJson = conn.inputStream.bufferedReader().use { it.readText() }
             val rawBody = org.json.JSONObject(bodyJson).optString("body", "").trim()
             if (rawBody.isBlank()) null else cleanMarkdownForUi(rawBody)

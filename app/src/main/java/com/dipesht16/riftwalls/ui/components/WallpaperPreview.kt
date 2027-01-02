@@ -469,16 +469,8 @@ fun WallpaperPreview(
             } else {
                 data.originalImagePath
             }
+            val recycleHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
             if (hasOriginalFile && resolvedBgPath != null) {
-                val bgRequest = remember(resolvedBgPath, coilTargetWidthPx, coilTargetHeightPx, isLowEndPreview, showFrame, config.liquidGlassClockEnabled) {
-                    ImageRequest.Builder(context)
-                        .data(File(resolvedBgPath))
-                        .size(coilTargetWidthPx, coilTargetHeightPx)
-                        .allowRgb565(isLowEndPreview || (!showFrame && !config.liquidGlassClockEnabled))
-                        .crossfade(false)
-                        .build()
-                }
-                val bgPainter = rememberAsyncImagePainter(bgRequest)
                 val enableReliefPreview = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     !isLowEndPreview &&
                     gyroPreviewActive &&
@@ -498,7 +490,6 @@ fun WallpaperPreview(
                         )
                     } else null
                 }
-                val recycleHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
                 fun recycleTripleLater(t: Triple<Bitmap, Bitmap, Bitmap?>?) {
                     if (t == null) return
                     recycleHandler.postDelayed({
@@ -516,7 +507,8 @@ fun WallpaperPreview(
                     }
                 }
                 LaunchedEffect(resolvedBgPath, data.depthMapPath, enableReliefPreview, coilTargetWidthPx, reliefAspectH) {
-                    if (!enableReliefPreview || data.depthMapPath == null) {
+                    val depthPath = data.depthMapPath
+                    if (!enableReliefPreview || depthPath.isNullOrBlank()) {
                         reliefRenderer.release()
                         val old = reliefBitmaps
                         reliefBitmaps = null
@@ -528,7 +520,7 @@ fun WallpaperPreview(
                     try {
                         loadedTriple = withContext(Dispatchers.IO) {
                             val b = BitmapLoader.loadOptimizedBitmap(resolvedBgPath, coilTargetWidthPx, reliefAspectH)
-                            val d = BitmapLoader.loadOptimizedBitmap(data.depthMapPath, 518, 920)
+                            val d = BitmapLoader.loadOptimizedBitmap(depthPath, 518, 920)
                             if (b != null && d != null) {
                                 val blur = DepthParallaxRenderer.createQuarterResBlur(b)
                                 Triple(b, d, blur)
@@ -579,6 +571,15 @@ fun WallpaperPreview(
                         }
                     }
                 } else {
+                    val bgRequest = remember(resolvedBgPath, coilTargetWidthPx, coilTargetHeightPx, isLowEndPreview, showFrame, config.liquidGlassClockEnabled) {
+                        ImageRequest.Builder(context)
+                            .data(File(resolvedBgPath))
+                            .size(coilTargetWidthPx, coilTargetHeightPx)
+                            .allowRgb565(isLowEndPreview || (!showFrame && !config.liquidGlassClockEnabled))
+                            .crossfade(false)
+                            .build()
+                    }
+                    val bgPainter = rememberAsyncImagePainter(bgRequest)
                     Image(
                         painter = bgPainter,
                         contentDescription = "Wallpaper background",
@@ -633,11 +634,13 @@ fun WallpaperPreview(
                 }
             }
 
-            val bgForClock by produceState<Bitmap?>(
+                val roundedW = ((widthPx / 32f).roundToInt() * 32).coerceAtLeast(160)
+                val roundedH = ((heightPx / 32f).roundToInt() * 32).coerceAtLeast(320)
+                val bgForClock by produceState<Bitmap?>(
                 initialValue = null,
                 key1 = data.originalImagePath,
                 key2 = config.liquidGlassClockEnabled,
-                key3 = widthPx to heightPx
+                key3 = roundedW to roundedH
             ) {
                 var loaded: Bitmap? = null
                 if (data.originalImagePath != null &&
@@ -645,8 +648,8 @@ fun WallpaperPreview(
                     widthPx > 1f &&
                     heightPx > 1f
                 ) {
-                    val sampleW = if (showFrame) widthPx.roundToInt() else (widthPx * 0.5f).roundToInt().coerceAtLeast(160)
-                    val sampleH = if (showFrame) heightPx.roundToInt() else (heightPx * 0.5f).roundToInt().coerceAtLeast(320)
+                    val sampleW = if (showFrame) roundedW else (roundedW * 0.5f).roundToInt().coerceAtLeast(160)
+                    val sampleH = if (showFrame) roundedH else (roundedH * 0.5f).roundToInt().coerceAtLeast(320)
                     loaded = withContext(Dispatchers.IO) {
                         BitmapLoader.loadOptimizedBitmap(
                             data.originalImagePath,
@@ -662,7 +665,7 @@ fun WallpaperPreview(
                     value = null
                     val old = loaded
                     if (old != null && !old.isRecycled) {
-                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        recycleHandler.postDelayed(
                             { if (!old.isRecycled) old.recycle() },
                             500L
                         )
@@ -1381,7 +1384,7 @@ private fun rememberGyroParallaxOffset(enabled: Boolean): Pair<Float, Float> {
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val now = System.currentTimeMillis()
+                val now = android.os.SystemClock.elapsedRealtime()
                 if (now - lastUpdateMs < 24L) return
                 lastUpdateMs = now
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
