@@ -53,8 +53,7 @@ object StickerStorage {
             var decoded: Bitmap? = null
             var scaled: Bitmap? = null
             try {
-                val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
-                decoded = input.use { BitmapFactory.decodeStream(it) } ?: return@withContext null
+                decoded = decodeCappedFromUri(context, uri, MAX_STICKER_DIM) ?: return@withContext null
                 scaled = scaleDownIfNeeded(decoded, MAX_STICKER_DIM)
                 val outFile = File(getStickersDir(context), "sticker_${System.currentTimeMillis()}.png")
                 FileOutputStream(outFile).use { fos ->
@@ -81,10 +80,9 @@ object StickerStorage {
             var trimmed: Bitmap? = null
             var scaled: Bitmap? = null
             try {
-                // Save temporary source photo for ML Kit
+                // Save temporary source photo for ML Kit (downsampled safely before decode)
                 tempInput = File(context.cacheDir, "sticker_src_${System.currentTimeMillis()}.png")
-                val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
-                val srcBitmap = input.use { BitmapFactory.decodeStream(it) } ?: return@withContext null
+                val srcBitmap = decodeCappedFromUri(context, uri, 1280) ?: return@withContext null
                 val srcScaled = scaleDownIfNeeded(srcBitmap, 1280)
                 FileOutputStream(tempInput).use { fos ->
                     srcScaled.compress(Bitmap.CompressFormat.PNG, 92, fos)
@@ -113,6 +111,28 @@ object StickerStorage {
                 cutoutPath?.let { File(it).delete() }
             }
         }
+
+    private fun decodeCappedFromUri(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+
+        var inSampleSize = 1
+        while (max(srcW / inSampleSize, srcH / inSampleSize) > maxDim * 2) {
+            inSampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
+    }
 
     private fun scaleDownIfNeeded(src: Bitmap, maxDim: Int): Bitmap {
         val longest = max(src.width, src.height)

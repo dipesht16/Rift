@@ -124,23 +124,54 @@ fun ImageColorPickerDialog(
 
     LaunchedEffect(imagePath) {
         isLoading = true
-        val result = withContext(Dispatchers.IO) {
-            val loaded = imagePath?.let { BitmapLoader.loadOptimizedBitmap(it, 720, 1280) }
-            val safeBmp = if (
-                loaded != null &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                loaded.config == Bitmap.Config.HARDWARE
-            ) {
-                loaded.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                loaded
+        var resultBmp: Bitmap? = null
+        var assigned = false
+        try {
+            val result = withContext(Dispatchers.IO) {
+                val loaded = imagePath?.let { BitmapLoader.loadOptimizedBitmap(it, 720, 1280) }
+                val safeBmp = if (
+                    loaded != null &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    loaded.config == Bitmap.Config.HARDWARE
+                ) {
+                    val copied = loaded.copy(Bitmap.Config.ARGB_8888, false)
+                    loaded.recycle()
+                    copied
+                } else {
+                    loaded
+                }
+                val extracted = safeBmp?.let { extractWallpaperSwatches(it) } ?: emptyList()
+                safeBmp to extracted
             }
-            val extracted = safeBmp?.let { extractWallpaperSwatches(it) } ?: emptyList()
-            safeBmp to extracted
+            resultBmp = result.first
+            val prev = bitmap
+            bitmap = result.first
+            swatches = result.second
+            isLoading = false
+            assigned = true
+            if (prev != null && prev !== result.first && !prev.isRecycled) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    { if (!prev.isRecycled) prev.recycle() },
+                    500L
+                )
+            }
+        } finally {
+            if (!assigned && resultBmp != null && !resultBmp.isRecycled) {
+                resultBmp.recycle()
+            }
         }
-        bitmap = result.first
-        swatches = result.second
-        isLoading = false
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val bmp = bitmap
+            bitmap = null
+            if (bmp != null && !bmp.isRecycled) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    { if (!bmp.isRecycled) bmp.recycle() },
+                    500L
+                )
+            }
+        }
     }
 
     Dialog(
@@ -408,17 +439,25 @@ private fun colorDist(c1: Int, c2: Int): Float {
 internal suspend fun extractSwatchesFromPath(imagePath: String, maxSwatches: Int = 6): List<Int> =
     withContext(Dispatchers.IO) {
         val loaded = BitmapLoader.loadOptimizedBitmap(imagePath, 240, 420) ?: return@withContext emptyList()
-        val safeBmp = if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            loaded.config == Bitmap.Config.HARDWARE
-        ) {
-            loaded.copy(Bitmap.Config.ARGB_8888, false)
-        } else {
-            loaded
+        var safeBmp: Bitmap? = null
+        try {
+            safeBmp = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                loaded.config == Bitmap.Config.HARDWARE
+            ) {
+                loaded.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                loaded
+            }
+            safeBmp?.let { extractWallpaperSwatches(it, maxSwatches) } ?: emptyList()
+        } finally {
+            if (safeBmp != null && safeBmp !== loaded && !safeBmp.isRecycled) {
+                safeBmp.recycle()
+            }
+            if (!loaded.isRecycled) {
+                loaded.recycle()
+            }
         }
-        val swatches = safeBmp?.let { extractWallpaperSwatches(it, maxSwatches) } ?: emptyList()
-        if (safeBmp !== loaded) safeBmp?.recycle()
-        swatches
     }
 
 internal fun extractWallpaperSwatches(bitmap: Bitmap, maxSwatches: Int = 6): List<Int> {

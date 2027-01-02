@@ -80,10 +80,12 @@ object SegmentationService {
             }
         } catch (_: Throwable) {
         } finally {
-            withContext(Dispatchers.Main) { onDownloading(false) }
             try {
                 segmenter?.close()
             } catch (_: Exception) {
+            }
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                onDownloading(false)
             }
         }
     }

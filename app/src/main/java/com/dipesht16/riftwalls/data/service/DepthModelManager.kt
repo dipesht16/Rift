@@ -86,6 +86,11 @@ object DepthModelManager {
                 FileOutputStream(tmp).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                            if (ctx[kotlinx.coroutines.Job]?.isActive == false) {
+                                throw kotlinx.coroutines.CancellationException("Depth model download cancelled")
+                            }
+                        }
                         val read = input.read(buf)
                         if (read <= 0) break
                         output.write(buf, 0, read)
@@ -109,6 +114,9 @@ object DepthModelManager {
             }
             withContext(Dispatchers.Main) { onProgress(1f) }
             dest
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            tmp.delete()
+            throw ce
         } catch (_: Throwable) {
             tmp.delete()
             null
@@ -203,14 +211,14 @@ object DepthModelManager {
             inputBuf.rewind()
 
             val env = OrtEnvironment.getEnvironment()
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(4)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            session = OrtSession.SessionOptions().use { opts ->
+                opts.setIntraOpNumThreads(4)
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    runCatching { addNnapi() }
+                    runCatching { opts.addNnapi() }
                 }
+                env.createSession(modelFile.absolutePath, opts)
             }
-            session = env.createSession(modelFile.absolutePath, opts)
             val inputName = session.inputNames.firstOrNull() ?: "pixel_values"
             inputTensor = OnnxTensor.createTensor(
                 env,
@@ -223,11 +231,11 @@ object DepthModelManager {
             if (rawDepth == null || !isDepthRangeValid(rawDepth)) {
                 inputTensor.close()
                 session.close()
-                val cpuOpts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(4)
-                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                session = OrtSession.SessionOptions().use { cpuOpts ->
+                    cpuOpts.setIntraOpNumThreads(4)
+                    cpuOpts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    env.createSession(modelFile.absolutePath, cpuOpts)
                 }
-                session = env.createSession(modelFile.absolutePath, cpuOpts)
                 inputBuf.rewind()
                 inputTensor = OnnxTensor.createTensor(
                     env,

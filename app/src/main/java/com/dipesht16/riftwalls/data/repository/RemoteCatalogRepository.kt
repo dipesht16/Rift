@@ -7,7 +7,9 @@ import com.dipesht16.riftwalls.data.service.NetworkHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -222,11 +224,17 @@ object RemoteCatalogRepository {
         isLenient = true
     }
 
+    @Volatile
+    private var memoryCachedCatalog: RemoteCatalogResponse? = null
+
     suspend fun getCachedCatalog(context: Context): RemoteCatalogResponse? = withContext(Dispatchers.IO) {
+        memoryCachedCatalog?.let { return@withContext it }
         val cacheFile = File(context.filesDir, CACHE_FILE_NAME)
         if (!cacheFile.exists() || cacheFile.length() == 0L) return@withContext null
         try {
-            json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText())
+            json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText()).also {
+                memoryCachedCatalog = it
+            }
         } catch (_: Exception) {
             null
         }
@@ -236,6 +244,7 @@ object RemoteCatalogRepository {
         val cacheFile = File(context.filesDir, CACHE_FILE_NAME)
         runCatching {
             cacheFile.writeText(json.encodeToString(RemoteCatalogResponse.serializer(), response))
+            memoryCachedCatalog = response
             context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -250,8 +259,13 @@ object RemoteCatalogRepository {
     ): RemoteCatalogResponse = withContext(Dispatchers.IO) {
         val cacheFile = File(context.filesDir, CACHE_FILE_NAME)
         if (!NetworkHelper.isOnline(context)) {
-            if (!forceRefresh && cacheFile.exists() && cacheFile.length() > 0L) {
-                return@withContext json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText())
+            if (!forceRefresh) {
+                memoryCachedCatalog?.let { return@withContext it }
+                if (cacheFile.exists() && cacheFile.length() > 0L) {
+                    return@withContext json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText()).also {
+                        memoryCachedCatalog = it
+                    }
+                }
             }
             throw IllegalStateException("No internet connection.")
         }
@@ -273,7 +287,10 @@ object RemoteCatalogRepository {
         }
 
         if (rawResult?.notModified == true && hasCache) {
-            return@withContext json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText())
+            memoryCachedCatalog?.let { return@withContext it }
+            return@withContext json.decodeFromString<RemoteCatalogResponse>(cacheFile.readText()).also {
+                memoryCachedCatalog = it
+            }
         }
 
         var downloadedJson = rawResult?.body
@@ -293,12 +310,15 @@ object RemoteCatalogRepository {
         }
 
         val rawJson = downloadedJson ?: if (hasCache) {
+            memoryCachedCatalog?.let { return@withContext it }
             cacheFile.readText()
         } else {
             throw IllegalStateException("Unable to load wallpaper catalog. Check your internet connection.")
         }
 
-        json.decodeFromString<RemoteCatalogResponse>(rawJson)
+        json.decodeFromString<RemoteCatalogResponse>(rawJson).also {
+            memoryCachedCatalog = it
+        }
     }
 
     suspend fun downloadWallpaperAssets(
@@ -446,7 +466,7 @@ object RemoteCatalogRepository {
         }
     }
 
-    private fun downloadBinary(urlStr: String, destFile: File) {
+    private suspend fun downloadBinary(urlStr: String, destFile: File) {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
             readTimeout = 20000
@@ -459,7 +479,13 @@ object RemoteCatalogRepository {
             }
             conn.inputStream.use { input ->
                 tmpFile.outputStream().use { output ->
-                    input.copyTo(output)
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                    }
                 }
             }
             if (destFile.exists()) destFile.delete()

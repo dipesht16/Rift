@@ -81,6 +81,9 @@ class DepthWallpaperService : WallpaperService() {
         private var loadedWidth: Int = 0
         private var loadedHeight: Int = 0
         private var loadedQualityPreset: String? = null
+        private var cachedEffectiveQualityPreset: String = "high"
+        private var cachedBatteryPct: Int = 100
+        private var lastBatteryReadMs: Long = 0L
         private var loadedRevision: Long = -1L
         private var shadowSrcWidth: Int = 0
         private var shadowSrcHeight: Int = 0
@@ -105,7 +108,6 @@ class DepthWallpaperService : WallpaperService() {
         private val destRect = Rect()
         private val shadowDestRect = Rect()
         private val homeSrcRect = Rect()
-        private val skewMatrix = Matrix()
 
         // Cached formatters, date object, and typefaces to avoid per-frame allocations at 120Hz
         private val reusableDate = Date()
@@ -189,6 +191,38 @@ class DepthWallpaperService : WallpaperService() {
             isWakeAnimating = false
             Choreographer.getInstance().removeFrameCallback(wakeFrameCallback)
             setSurfaceFrameRate(0f)
+        }
+
+        private var isMotionLoopActive: Boolean = false
+        private val motionFrameCallback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!isVisible || (!isUnlockAnimating && !isSwipeSpringing)) {
+                    stopMotionLoop()
+                    handler.removeCallbacks(updateRunnable)
+                    if (isVisible) scheduleNextUpdate()
+                    return
+                }
+                drawWallpaper()
+                if (isVisible && (isUnlockAnimating || isSwipeSpringing)) {
+                    Choreographer.getInstance().postFrameCallback(this)
+                } else {
+                    stopMotionLoop()
+                    handler.removeCallbacks(updateRunnable)
+                    if (isVisible) scheduleNextUpdate()
+                }
+            }
+        }
+
+        private fun startMotionLoop() {
+            if (!isVisible || isWakeAnimating || isMotionLoopActive) return
+            isMotionLoopActive = true
+            Choreographer.getInstance().postFrameCallback(motionFrameCallback)
+        }
+
+        private fun stopMotionLoop() {
+            if (!isMotionLoopActive) return
+            isMotionLoopActive = false
+            Choreographer.getInstance().removeFrameCallback(motionFrameCallback)
         }
         private var pendingWakeOnVisible: Boolean = false
 
@@ -290,6 +324,7 @@ class DepthWallpaperService : WallpaperService() {
                         isSwipeSpringing = false
                         touchSwipeX = 0f
                         stopWakeLoop()
+                        stopMotionLoop()
                         lastWakeTriggerMs = 0L
                         lastUnlockTriggerMs = 0L
                         wakeHandoffActive = false
@@ -389,21 +424,26 @@ class DepthWallpaperService : WallpaperService() {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_UNLOCKED)
             }
-            registerReceiver(lockStateReceiver, filter)
+            androidx.core.content.ContextCompat.registerReceiver(
+                this@DepthWallpaperService,
+                lockStateReceiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             loadConfigAndBitmaps()
         }
 
         override fun onDestroy() {
             super.onDestroy()
             stopWakeLoop()
+            stopMotionLoop()
             unregisterGyroSensor()
             try {
                 unregisterReceiver(lockStateReceiver)
             } catch (_: Exception) {
             }
             unregisterPrefsListeners()
-            handler.removeCallbacks(updateRunnable)
-            handler.removeCallbacks(midnightRunnable)
+            handler.removeCallbacksAndMessages(null)
             loadJob?.cancel()
             serviceScope.cancel()
             recycleBitmaps()
@@ -428,6 +468,7 @@ class DepthWallpaperService : WallpaperService() {
                 isSwipeSpringing = false
                 touchSwipeX = 0f
                 stopWakeLoop()
+                stopMotionLoop()
                 unregisterGyroSensor()
                 handler.removeCallbacks(updateRunnable)
                 handler.removeCallbacks(midnightRunnable)
@@ -618,6 +659,16 @@ class DepthWallpaperService : WallpaperService() {
             val settings = AppSettings.load(this@DepthWallpaperService)
             val qualityPreset = settings.qualityPreset
             val effectivePreset = settings.effectiveQualityPreset(this@DepthWallpaperService)
+            cachedEffectiveQualityPreset = effectivePreset
+            val activeStickerPaths = config.stickers.map { it.imagePath }.toSet()
+            val stickerIterator = stickerBitmaps.entries.iterator()
+            while (stickerIterator.hasNext()) {
+                val entry = stickerIterator.next()
+                if (entry.key !in activeStickerPaths) {
+                    if (!entry.value.isRecycled) entry.value.recycle()
+                    stickerIterator.remove()
+                }
+            }
             val (targetW, targetH) = BitmapLoader.resolveQualitySize(this@DepthWallpaperService, canvasWidth, canvasHeight)
             val useInpaintedBg = config.depthEnabled &&
                 config.parallaxEnabled &&
@@ -644,6 +695,7 @@ class DepthWallpaperService : WallpaperService() {
             // Always clear any layer that is no longer present in the new wallpaper config
             // so switching from Wallpaper A -> Wallpaper B never leaves stale cutouts/layers behind.
             if (targetBgPath.isNullOrEmpty() && backgroundBitmap != null) {
+                depthParallaxRenderer.release()
                 if (backgroundBitmap?.isRecycled == false) backgroundBitmap?.recycle()
                 backgroundBitmap = null
                 if (blurBackgroundBitmap?.isRecycled == false) blurBackgroundBitmap?.recycle()
@@ -663,6 +715,7 @@ class DepthWallpaperService : WallpaperService() {
                 loadedFgPath = null
             }
             if (targetDepthPath.isNullOrEmpty() && depthMapBitmap != null) {
+                depthParallaxRenderer.release()
                 if (depthMapBitmap?.isRecycled == false) depthMapBitmap?.recycle()
                 depthMapBitmap = null
                 loadedDepthPath = null
@@ -714,6 +767,9 @@ class DepthWallpaperService : WallpaperService() {
                 val newBg = if (needBg) {
                     BitmapLoader.loadOptimizedBitmap(targetBgPath, targetW, targetH)
                 } else null
+                val newBlur = if (needBg && newBg != null && effectivePreset == "high") {
+                    DepthParallaxRenderer.createQuarterResBlur(newBg)
+                } else null
 
                 val newHomeBg = if (needHomeBg) {
                     BitmapLoader.loadOptimizedBitmap(targetHomeBgPath, targetW, targetH)
@@ -752,19 +808,21 @@ class DepthWallpaperService : WallpaperService() {
                     )
                     if (targetW != currentTargetW || targetH != currentTargetH) {
                         newBg?.recycle()
+                        newBlur?.recycle()
                         newHomeBg?.recycle()
                         newFg?.recycle()
                         newDepth?.recycle()
                         newShadow?.recycle()
                         return@withContext
                     }
+                    if (needBg || needDepth) {
+                        depthParallaxRenderer.release()
+                    }
                     if (needBg) {
                         if (backgroundBitmap?.isRecycled == false) backgroundBitmap?.recycle()
                         backgroundBitmap = newBg
                         if (blurBackgroundBitmap?.isRecycled == false) blurBackgroundBitmap?.recycle()
-                        blurBackgroundBitmap = if (newBg != null && effectivePreset == "high") {
-                            DepthParallaxRenderer.createQuarterResBlur(newBg)
-                        } else null
+                        blurBackgroundBitmap = newBlur
                         loadedBgPath = if (newBg != null) targetBgPath else null
                     }
                     if (needHomeBg) {
@@ -880,7 +938,6 @@ class DepthWallpaperService : WallpaperService() {
             loadedDepthPath = null
             stickerBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
             stickerBitmaps.clear()
-            ClockGlassRenderer.clearCache()
             loadedBgPath = null
             loadedHomeBgPath = null
             loadedFgPath = null
@@ -1347,7 +1404,11 @@ class DepthWallpaperService : WallpaperService() {
                     }
                     if (::config.isInitialized && config.customTextEnabled && config.customText.isNotBlank()) {
                         val batteryPct = if (config.customText.contains("{BATTERY}", ignoreCase = true)) {
-                            ClockGlassRenderer.readBatteryPercent(this@DepthWallpaperService)
+                            if (lastBatteryReadMs == 0L || nowElapsed - lastBatteryReadMs >= 30_000L) {
+                                cachedBatteryPct = ClockGlassRenderer.readBatteryPercent(this@DepthWallpaperService)
+                                lastBatteryReadMs = nowElapsed
+                            }
+                            cachedBatteryPct
                         } else null
                         val customTypeface = resolveCustomTextTypeface()
                         val customFadeAlpha = if (fadingOutLockClock) (1f - unlockProgress).coerceIn(0f, 1f) else 1f
@@ -1480,8 +1541,7 @@ class DepthWallpaperService : WallpaperService() {
                     config.parallaxEnabled
                 ) {
                     destRectF.set(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat())
-                    val isHigh = AppSettings.load(this@DepthWallpaperService)
-                        .effectiveQualityPreset(this@DepthWallpaperService) == "high"
+                    val isHigh = cachedEffectiveQualityPreset == "high"
                     depthParallaxRenderer.drawReliefBackground(
                         canvas = canvas,
                         destRect = destRectF,
@@ -1529,27 +1589,22 @@ class DepthWallpaperService : WallpaperService() {
             )
         }
 
-        private fun applyTransformations(canvas: Canvas, pivotX: Float, pivotY: Float) {
-            if (config.rotation != 0f) {
-                canvas.rotate(config.rotation, pivotX, pivotY)
-            }
-            if (config.stretch != 1f) {
-                canvas.scale(1f, config.stretch, pivotX, pivotY)
-            }
-            val kx = config.horizontalSkew + config.bottomSkewH * 0.5f
-            val ky = config.verticalSkew + config.leftSkew * 0.5f
-            if (kx != 0f || ky != 0f) {
-                skewMatrix.setSkew(kx, ky, pivotX, pivotY)
-                canvas.concat(skewMatrix)
-            }
-        }
-
         private fun resolveStickerBitmap(path: String): Bitmap? {
             stickerBitmaps[path]?.let { if (!it.isRecycled) return it }
             return try {
                 val file = File(path)
                 if (!file.exists()) return null
-                BitmapFactory.decodeFile(path)?.also { stickerBitmaps[path] = it }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sample = 1
+                while (bounds.outWidth / sample > 768 || bounds.outHeight / sample > 768) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )?.also { stickerBitmaps[path] = it }
             } catch (_: Exception) {
                 null
             }
@@ -1629,9 +1684,10 @@ class DepthWallpaperService : WallpaperService() {
             if (!isVisible) return
             if (isWakeAnimating) return // Choreographer drives these frames
             if (isUnlockAnimating || isSwipeSpringing) {
-                handler.postDelayed(updateRunnable, 16L)
+                startMotionLoop()
                 return
             }
+            stopMotionLoop()
             if (shouldAnimateNow()) {
                 // ~12 fps is smooth for slow breathing gradients/shimmer with much lower battery use
                 handler.postDelayed(updateRunnable, 85L)

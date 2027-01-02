@@ -54,16 +54,33 @@ fun ChristmasHeaderTitle(
     color: Color = AppColors.TextPrimary
 ) {
     var textLayout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
-    val infiniteTransition = rememberInfiniteTransition(label = "xmasSnow")
-    val snowPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "snowPhase"
-    )
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isResumed by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> isResumed = true
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val snowPhaseState = if (isResumed) {
+        val infiniteTransition = rememberInfiniteTransition(label = "xmasSnow")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "snowPhase"
+        )
+    } else {
+        remember { mutableStateOf(0f) }
+    }
     val scaleFactor = (fontSize.value / 26f).coerceIn(0.72f, 1.0f)
     val density = LocalDensity.current
     val fontFamilyResolver = LocalFontFamilyResolver.current
@@ -296,14 +313,18 @@ fun ChristmasHeaderTitle(
                     }
                 }
             }
+        }
 
-            // 3. 3D rotating crystalline snowflakes around the header
-            val flakes = listOf(
-                Triple(0.08f, 0.0f, 4.4.dp.toPx() * scaleFactor),
-                Triple(0.34f, 0.38f, 3.6.dp.toPx() * scaleFactor),
-                Triple(0.62f, 0.18f, 4.2.dp.toPx() * scaleFactor),
-                Triple(0.84f, 0.62f, 3.4.dp.toPx() * scaleFactor)
-            )
+        // 3. 3D rotating crystalline snowflakes in an isolated animated Canvas
+        if (isResumed) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val snowPhase = snowPhaseState.value
+                val flakes = listOf(
+                    Triple(0.08f, 0.0f, 4.4.dp.toPx() * scaleFactor),
+                    Triple(0.34f, 0.38f, 3.6.dp.toPx() * scaleFactor),
+                    Triple(0.62f, 0.18f, 4.2.dp.toPx() * scaleFactor),
+                    Triple(0.84f, 0.62f, 3.4.dp.toPx() * scaleFactor)
+                )
             flakes.forEachIndexed { idx, (xFrac, phaseOffset, r) ->
                 val p = (snowPhase + phaseOffset) % 1f
                 val fx = size.width * xFrac + sin(p * Math.PI * 2.0).toFloat() * 4.dp.toPx() * scaleFactor
@@ -353,6 +374,7 @@ fun ChristmasHeaderTitle(
                         center = Offset.Zero
                     )
                 }
+            }
             }
         }
     }

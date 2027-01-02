@@ -39,40 +39,69 @@ enum class ClockDrawPass {
  */
 object ClockGlassRenderer {
 
-    // Thread-safe cache for the frosted background used by AGSL Liquid Glass animations.
-    // Evicted bitmaps are dropped rather than recycled immediately so concurrent Canvas draws
+    // Thread-safe LRU cache for the frosted background + BitmapShader used by AGSL Liquid Glass.
+    // Evicted bitmaps are dropped rather than recycled immediately so concurrent Canvas/RenderThread draws
     // (WallpaperPreview, thumbnails, and DepthWallpaperService) can never hit a recycled bitmap.
-    @Volatile
-    private var cachedFrostedKey: Int = 0
-    @Volatile
-    private var cachedFrostedBitmap: Bitmap? = null
+    private data class FrostedKey(
+        val identity: Int,
+        val generationId: Int,
+        val width: Int,
+        val height: Int,
+        val scaleDown: Int
+    )
 
-    @Synchronized
-    fun clearCache() {
-        cachedFrostedBitmap = null
-        cachedFrostedKey = 0
+    private class FrostedEntry(
+        val bitmap: Bitmap,
+        val shader: BitmapShader
+    )
+
+    private const val MAX_FROSTED_ENTRIES = 4
+    private val frostedCacheLock = Any()
+    private val frostedCache = object : LinkedHashMap<FrostedKey, FrostedEntry>(MAX_FROSTED_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<FrostedKey, FrostedEntry>?): Boolean {
+            return size > MAX_FROSTED_ENTRIES
+        }
     }
 
-    @Synchronized
-    private fun getOrBuildFrostedBg(
+    fun clearCache() {
+        synchronized(frostedCacheLock) {
+            frostedCache.clear()
+        }
+    }
+
+    private fun getOrBuildFrostedEntry(
         backgroundBitmap: Bitmap,
         canvasWidth: Int,
         canvasHeight: Int,
         scaleDown: Int
-    ): Bitmap {
-        val key = (((backgroundBitmap.hashCode() * 31) + canvasWidth) * 31 + canvasHeight) * 31 + scaleDown
-        val existing = cachedFrostedBitmap
-        if (existing != null && !existing.isRecycled && cachedFrostedKey == key) {
-            return existing
+    ): FrostedEntry {
+        val key = FrostedKey(
+            identity = System.identityHashCode(backgroundBitmap),
+            generationId = backgroundBitmap.generationId,
+            width = canvasWidth,
+            height = canvasHeight,
+            scaleDown = scaleDown
+        )
+        synchronized(frostedCacheLock) {
+            val existing = frostedCache[key]
+            if (existing != null && !existing.bitmap.isRecycled) {
+                return existing
+            }
         }
+        // Build outside lock so thumbnail/preview scaling never blocks the main/live-wallpaper thread.
         val smallW = (canvasWidth / scaleDown).coerceAtLeast(32)
         val smallH = (canvasHeight / scaleDown).coerceAtLeast(32)
         val downsampled = Bitmap.createScaledBitmap(backgroundBitmap, smallW, smallH, true)
         val frosted = Bitmap.createScaledBitmap(downsampled, canvasWidth, canvasHeight, true)
-        if (downsampled != frosted) downsampled.recycle()
-        cachedFrostedBitmap = frosted
-        cachedFrostedKey = key
-        return frosted
+        if (downsampled !== frosted && downsampled !== backgroundBitmap) downsampled.recycle()
+        val entry = FrostedEntry(
+            bitmap = frosted,
+            shader = BitmapShader(frosted, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        )
+        synchronized(frostedCacheLock) {
+            frostedCache[key] = entry
+        }
+        return entry
     }
 
     private const val LIQUID_GLASS_CLOCK_AGSL = """
@@ -812,6 +841,114 @@ object ClockGlassRenderer {
         }
     }
 
+    private data class MaskCacheKey(
+        val canvasWidth: Int,
+        val canvasHeight: Int,
+        val boundsLeft: Int,
+        val boundsTop: Int,
+        val boundsWidth: Int,
+        val boundsHeight: Int,
+        val timeText: String,
+        val xBits: Int,
+        val yBits: Int,
+        val textSizeBits: Int,
+        val letterSpacingBits: Int,
+        val typefaceHash: Int,
+        val clockFormat: String,
+        val clockLineSpacingBits: Int,
+        val depthMode: String,
+        val pass: ClockDrawPass,
+        val bevelBlurBits: Int,
+        val matrixHash: Int
+    )
+
+    private class MaskCacheEntry(
+        val maskBitmap: Bitmap,
+        val edgeBitmap: Bitmap,
+        val maskShader: BitmapShader,
+        val edgeShader: BitmapShader
+    )
+
+    private const val MAX_MASK_ENTRIES = 6
+    private val threadLocalMaskCache = object : ThreadLocal<LinkedHashMap<MaskCacheKey, MaskCacheEntry>>() {
+        override fun initialValue(): LinkedHashMap<MaskCacheKey, MaskCacheEntry> =
+            object : LinkedHashMap<MaskCacheKey, MaskCacheEntry>(MAX_MASK_ENTRIES, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MaskCacheKey, MaskCacheEntry>?): Boolean {
+                    return size > MAX_MASK_ENTRIES
+                }
+            }
+    }
+
+    private val threadLocalMatrixValues = object : ThreadLocal<FloatArray>() {
+        override fun initialValue(): FloatArray = FloatArray(9)
+    }
+
+    private val threadLocalRectF = object : ThreadLocal<android.graphics.RectF>() {
+        override fun initialValue(): android.graphics.RectF = android.graphics.RectF()
+    }
+
+    private val threadLocalPaint = object : ThreadLocal<Paint>() {
+        override fun initialValue(): Paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private object AgslShaderCache {
+        val threadLocalShader = object : ThreadLocal<RuntimeShader>() {
+            override fun initialValue(): RuntimeShader = RuntimeShader(LIQUID_GLASS_CLOCK_AGSL)
+        }
+    }
+
+    private fun computeTightTextBounds(
+        timeText: String,
+        x: Float,
+        y: Float,
+        paint: Paint,
+        config: WallpaperConfig,
+        transformMatrix: Matrix,
+        padPx: Float,
+        canvasWidth: Int,
+        canvasHeight: Int
+    ): android.graphics.Rect? {
+        if (timeText.isEmpty()) return null
+        val prevAlign = paint.textAlign
+        val fm = paint.fontMetrics
+        val bounds = threadLocalBounds.get()!!
+        val rect = threadLocalRectF.get()!!
+
+        if (config.clockFormat == "HH/MM" && timeText.contains('/')) {
+            val slashIdx = timeText.indexOf('/')
+            val hourPart = timeText.substring(0, slashIdx)
+            val minPart = timeText.substring(slashIdx + 1)
+            val lineStep = paint.textSize * config.clockLineSpacing
+            paint.textAlign = Paint.Align.LEFT
+            var halfW = paint.textSize * 0.5f
+            if (hourPart.isNotEmpty()) {
+                paint.getTextBounds(hourPart, 0, hourPart.length, bounds)
+                halfW = max(halfW, max(paint.measureText(hourPart), bounds.width().toFloat()) * 0.5f)
+            }
+            if (minPart.isNotEmpty()) {
+                paint.getTextBounds(minPart, 0, minPart.length, bounds)
+                halfW = max(halfW, max(paint.measureText(minPart), bounds.width().toFloat()) * 0.5f)
+            }
+            rect.set(x - halfW, y + fm.top, x + halfW, y + lineStep + fm.bottom)
+        } else {
+            paint.textAlign = Paint.Align.LEFT
+            paint.getTextBounds(timeText, 0, timeText.length, bounds)
+            val measuredW = paint.measureText(timeText)
+            val halfW = max(measuredW, bounds.width().toFloat()) * 0.5f
+            rect.set(x - halfW, y + fm.top, x + halfW, y + fm.bottom)
+        }
+        paint.textAlign = prevAlign
+
+        transformMatrix.mapRect(rect)
+        val left = kotlin.math.floor(rect.left - padPx).toInt().coerceIn(0, canvasWidth)
+        val top = kotlin.math.floor(rect.top - padPx).toInt().coerceIn(0, canvasHeight)
+        val right = kotlin.math.ceil(rect.right + padPx).toInt().coerceIn(0, canvasWidth)
+        val bottom = kotlin.math.ceil(rect.bottom + padPx).toInt().coerceIn(0, canvasHeight)
+        if (right - left <= 1 || bottom - top <= 1) return null
+        return Rect(left, top, right, bottom)
+    }
+
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun drawAgslLiquidGlassClock(
         canvas: Canvas,
@@ -835,37 +972,98 @@ object ClockGlassRenderer {
         shimmerPhase: Float = 0f,
         shimmerEnabled: Boolean = config.glassShimmerEnabled
     ) {
-        // 1. Render crisp glyph mask bitmap
-        val maskBitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ALPHA_8)
-        val maskCanvas = Canvas(maskBitmap)
-        maskCanvas.concat(transformMatrix)
-        val maskPaint = Paint(basePaint).apply {
-            color = Color.WHITE
-            alpha = 255
-        }
-        drawTimeTextOnCanvas(maskCanvas, timeText, x, y, maskPaint, config, pass)
-
-        // 2. Render slightly blurred edge field bitmap for smooth 3D bevel normals
-        val edgeBitmap = Bitmap.createBitmap(canvasWidth, canvasHeight, Bitmap.Config.ALPHA_8)
-        val edgeCanvas = Canvas(edgeBitmap)
-        edgeCanvas.concat(transformMatrix)
         // Scale bevel/refraction strictly relative to canvasWidth (360 reference) so every preview matches 1:1
         val widthScale = (canvasWidth / 360f).coerceAtLeast(0.25f)
         val bevelBlurPx = ((config.edgeWidth / 4f).coerceIn(1.5f, 8f) * widthScale * bevelScale).coerceAtLeast(0.5f)
-        val edgePaint = Paint(maskPaint).apply {
-            maskFilter = BlurMaskFilter(bevelBlurPx, BlurMaskFilter.Blur.NORMAL)
-        }
-        drawTimeTextOnCanvas(edgeCanvas, timeText, x, y, edgePaint, config, pass)
+        val padPx = (basePaint.textSize * 0.16f) + (bevelBlurPx * 3.5f) + (6f * widthScale)
 
-        // 3. Prepare lightly-frosted background bitmap (cached across animation frames for low battery/CPU)
+        val bounds = computeTightTextBounds(
+            timeText = timeText,
+            x = x,
+            y = y,
+            paint = basePaint,
+            config = config,
+            transformMatrix = transformMatrix,
+            padPx = padPx,
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight
+        ) ?: return
+
+        val boundsW = bounds.width()
+        val boundsH = bounds.height()
+        val matrixVals = threadLocalMatrixValues.get()!!
+        transformMatrix.getValues(matrixVals)
+        val maskKey = MaskCacheKey(
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight,
+            boundsLeft = bounds.left,
+            boundsTop = bounds.top,
+            boundsWidth = boundsW,
+            boundsHeight = boundsH,
+            timeText = timeText,
+            xBits = x.toRawBits(),
+            yBits = y.toRawBits(),
+            textSizeBits = basePaint.textSize.toRawBits(),
+            letterSpacingBits = basePaint.letterSpacing.toRawBits(),
+            typefaceHash = System.identityHashCode(basePaint.typeface),
+            clockFormat = config.clockFormat,
+            clockLineSpacingBits = config.clockLineSpacing.toRawBits(),
+            depthMode = config.depthMode,
+            pass = pass,
+            bevelBlurBits = bevelBlurPx.toRawBits(),
+            matrixHash = matrixVals.contentHashCode()
+        )
+
+        val maskCache = threadLocalMaskCache.get()!!
+        val cachedMask = maskCache[maskKey]?.takeIf {
+            !it.maskBitmap.isRecycled && !it.edgeBitmap.isRecycled
+        } ?: run {
+            // 1. Render crisp glyph mask bitmap tightly cropped to text bounds
+            val maskBitmap = Bitmap.createBitmap(boundsW, boundsH, Bitmap.Config.ALPHA_8)
+            val maskCanvas = Canvas(maskBitmap)
+            maskCanvas.translate(-bounds.left.toFloat(), -bounds.top.toFloat())
+            maskCanvas.concat(transformMatrix)
+            val maskPaint = Paint(basePaint).apply {
+                color = Color.WHITE
+                alpha = 255
+                shader = null
+                clearShadowLayer()
+            }
+            drawTimeTextOnCanvas(maskCanvas, timeText, x, y, maskPaint, config, pass)
+
+            // 2. Render slightly blurred edge field bitmap for smooth 3D bevel normals
+            val edgeBitmap = Bitmap.createBitmap(boundsW, boundsH, Bitmap.Config.ALPHA_8)
+            val edgeCanvas = Canvas(edgeBitmap)
+            edgeCanvas.translate(-bounds.left.toFloat(), -bounds.top.toFloat())
+            edgeCanvas.concat(transformMatrix)
+            val edgePaint = Paint(maskPaint).apply {
+                maskFilter = BlurMaskFilter(bevelBlurPx, BlurMaskFilter.Blur.NORMAL)
+            }
+            drawTimeTextOnCanvas(edgeCanvas, timeText, x, y, edgePaint, config, pass)
+
+            val localMatrix = Matrix().apply {
+                setTranslate(bounds.left.toFloat(), bounds.top.toFloat())
+            }
+            val maskShader = BitmapShader(maskBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(localMatrix)
+            }
+            val edgeShader = BitmapShader(edgeBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(localMatrix)
+            }
+            MaskCacheEntry(maskBitmap, edgeBitmap, maskShader, edgeShader).also {
+                maskCache[maskKey] = it
+            }
+        }
+
+        // 3. Prepare lightly-frosted background bitmap + cached BitmapShader
         val amount = if (config.atmosphericDepthEnabled) config.atmosphericAmount.coerceIn(0f, 1f) else 0.35f
         val scaleDown = (1f + amount * 5f).roundToInt().coerceAtLeast(1)
-        val frostedBg = getOrBuildFrostedBg(backgroundBitmap, canvasWidth, canvasHeight, scaleDown)
+        val frostedEntry = getOrBuildFrostedEntry(backgroundBitmap, canvasWidth, canvasHeight, scaleDown)
 
-        val shader = RuntimeShader(LIQUID_GLASS_CLOCK_AGSL).apply {
-            setInputShader("bgShader", BitmapShader(frostedBg, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
-            setInputShader("maskShader", BitmapShader(maskBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
-            setInputShader("edgeMaskShader", BitmapShader(edgeBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
+        val shader = AgslShaderCache.threadLocalShader.get()!!.apply {
+            setInputShader("bgShader", frostedEntry.shader)
+            setInputShader("maskShader", cachedMask.maskShader)
+            setInputShader("edgeMaskShader", cachedMask.edgeShader)
             setFloatUniform("resolution", canvasWidth.toFloat(), canvasHeight.toFloat())
             setFloatUniform("refractionStrength", (12f + config.edgeWidth * 0.9f) * widthScale * bevelScale)
             setFloatUniform("stepPx", (widthScale * bevelScale).coerceAtLeast(0.5f))
@@ -906,10 +1104,19 @@ object ClockGlassRenderer {
             setFloatUniform("shimmerEnabled", if (shimmerEnabled) 1f else 0f)
         }
 
-        val shaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val shaderPaint = threadLocalPaint.get()!!.apply {
+            reset()
+            isAntiAlias = true
             this.shader = shader
         }
-        canvas.drawRect(0f, 0f, canvasWidth.toFloat(), canvasHeight.toFloat(), shaderPaint)
+        canvas.drawRect(
+            bounds.left.toFloat(),
+            bounds.top.toFloat(),
+            bounds.right.toFloat(),
+            bounds.bottom.toFloat(),
+            shaderPaint
+        )
+        shaderPaint.shader = null
 
         // Optional outer glow halo when edgeGlowIntensity > 0
         if (config.edgeStrokeEnabled && config.edgeGlowIntensity > 0.1f) {
@@ -924,9 +1131,6 @@ object ClockGlassRenderer {
             drawTimeTextOnCanvas(canvas, timeText, x, y, glowPaint, config, pass)
             canvas.restore()
         }
-
-        maskBitmap.recycle()
-        edgeBitmap.recycle()
     }
 
     private fun drawFallbackLiquidGlassClock(

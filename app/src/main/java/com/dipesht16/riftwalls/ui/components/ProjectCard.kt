@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,10 +42,12 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.rememberAsyncImagePainter
-import com.dipesht16.riftwalls.data.model.WallpaperData
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.dipesht16.riftwalls.data.model.WallpaperProject
 import com.dipesht16.riftwalls.ui.theme.AppColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
@@ -68,12 +71,20 @@ fun ProjectCard(
     )
 
     val shape = RoundedCornerShape(18.dp)
-    val wpData = remember(project.originalImagePath, project.foregroundImagePath) {
-        WallpaperData(
-            originalImagePath = project.originalImagePath,
-            sourceImagePath = project.originalImagePath,
-            foregroundImagePath = project.foregroundImagePath
-        )
+    val resolvedCardImage by produceState<File?>(
+        initialValue = null,
+        key1 = project.thumbnailPath,
+        key2 = project.originalImagePath
+    ) {
+        value = withContext(Dispatchers.IO) {
+            val thumb = project.thumbnailPath?.takeIf { it.isNotBlank() }?.let(::File)
+            if (thumb != null && thumb.exists() && thumb.length() > 0L) {
+                thumb
+            } else {
+                val orig = project.originalImagePath?.takeIf { it.isNotBlank() }?.let(::File)
+                orig?.takeIf { it.exists() && it.length() > 0L }
+            }
+        }
     }
 
     Box(
@@ -94,36 +105,35 @@ fun ProjectCard(
             .clip(shape)
             .clickable { onTap() }
     ) {
-        if (project.originalImagePath != null && File(project.originalImagePath).exists()) {
-            WallpaperPreview(
-                data = wpData,
-                config = project.config,
-                showFrame = false,
+        val imageFile = resolvedCardImage
+        if (imageFile != null) {
+            val imageRequest = remember(imageFile, context) {
+                ImageRequest.Builder(context)
+                    .data(imageFile)
+                    .size(420, 900)
+                    .allowRgb565(true)
+                    .crossfade(true)
+                    .build()
+            }
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = project.name,
+                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            val thumbFile = project.thumbnailPath?.let { File(it) }
-            if (thumbFile != null && thumbFile.exists()) {
-                Image(
-                    painter = rememberAsyncImagePainter(thumbFile),
-                    contentDescription = project.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AppColors.SecondaryBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Wallpaper,
+                    contentDescription = null,
+                    tint = AppColors.AccentGold.copy(alpha = 0.4f),
+                    modifier = Modifier.size(36.dp)
                 )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(AppColors.SecondaryBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Wallpaper,
-                        contentDescription = null,
-                        tint = AppColors.AccentGold.copy(alpha = 0.4f),
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
             }
         }
 

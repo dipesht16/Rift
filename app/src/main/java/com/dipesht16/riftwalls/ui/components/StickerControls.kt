@@ -32,10 +32,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,13 +52,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import androidx.compose.ui.res.stringResource
 import com.dipesht16.riftwalls.R
 import com.dipesht16.riftwalls.data.model.StickerItem
 import com.dipesht16.riftwalls.data.model.WallpaperConfig
 import com.dipesht16.riftwalls.data.service.StickerStorage
 import com.dipesht16.riftwalls.ui.theme.AppColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -73,16 +78,25 @@ fun StickersTabContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val latestConfig by rememberUpdatedState(config)
+    val latestOnConfigChanged by rememberUpdatedState(onConfigChanged)
+    val latestOnShowMessage by rememberUpdatedState(onShowMessage)
 
-    var savedStickers by remember { mutableStateOf(StickerStorage.listSavedStickers(context)) }
+    var savedStickers by remember { mutableStateOf<List<File>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        savedStickers = withContext(Dispatchers.IO) {
+            StickerStorage.listSavedStickers(context)
+        }
+    }
     var selectedStickerId by remember {
         mutableStateOf(config.stickers.firstOrNull()?.id)
     }
     var isProcessingCutout by remember { mutableStateOf(false) }
 
     fun addStickerPathToWallpaper(path: String) {
-        if (config.stickers.size >= MAX_STICKERS_PER_WALLPAPER) {
-            onShowMessage("Maximum $MAX_STICKERS_PER_WALLPAPER stickers per wallpaper")
+        val current = latestConfig
+        if (current.stickers.size >= MAX_STICKERS_PER_WALLPAPER) {
+            latestOnShowMessage("Maximum $MAX_STICKERS_PER_WALLPAPER stickers per wallpaper")
             return
         }
         val newItem = StickerItem(
@@ -95,7 +109,7 @@ fun StickersTabContent(
             opacity = 1f,
             layer = "behind_subject"
         )
-        onConfigChanged(config.copy(stickers = config.stickers + newItem))
+        latestOnConfigChanged(current.copy(stickers = current.stickers + newItem))
         selectedStickerId = newItem.id
     }
 
@@ -106,11 +120,13 @@ fun StickersTabContent(
         scope.launch {
             val savedPath = StickerStorage.importStickerFromUri(context, uri)
             if (savedPath != null) {
-                savedStickers = StickerStorage.listSavedStickers(context)
+                savedStickers = withContext(Dispatchers.IO) {
+                    StickerStorage.listSavedStickers(context)
+                }
                 addStickerPathToWallpaper(savedPath)
-                onShowMessage("Sticker imported & saved to My Stickers")
+                latestOnShowMessage("Sticker imported & saved to My Stickers")
             } else {
-                onShowMessage("Could not import sticker image")
+                latestOnShowMessage("Could not import sticker image")
             }
         }
     }
@@ -121,14 +137,19 @@ fun StickersTabContent(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isProcessingCutout = true
-            val savedPath = StickerStorage.createCutoutStickerFromUri(context, uri)
-            isProcessingCutout = false
+            val savedPath = try {
+                StickerStorage.createCutoutStickerFromUri(context, uri)
+            } finally {
+                isProcessingCutout = false
+            }
             if (savedPath != null) {
-                savedStickers = StickerStorage.listSavedStickers(context)
+                savedStickers = withContext(Dispatchers.IO) {
+                    StickerStorage.listSavedStickers(context)
+                }
                 addStickerPathToWallpaper(savedPath)
-                onShowMessage("Cutout sticker created & saved to My Stickers")
+                latestOnShowMessage("Cutout sticker created & saved to My Stickers")
             } else {
-                onShowMessage("No subject detected for sticker cutout")
+                latestOnShowMessage("No subject detected for sticker cutout")
             }
         }
     }
@@ -277,7 +298,14 @@ fun StickersTabContent(
                             }
                     ) {
                         Image(
-                            painter = rememberAsyncImagePainter(file),
+                            painter = rememberAsyncImagePainter(
+                                remember(file, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(file)
+                                        .size(160)
+                                        .build()
+                                }
+                            ),
                             contentDescription = "Saved sticker",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -292,11 +320,17 @@ fun StickersTabContent(
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.72f))
                                 .clickable {
-                                    StickerStorage.deleteSavedSticker(file.absolutePath)
-                                    savedStickers = StickerStorage.listSavedStickers(context)
-                                    val filtered = config.stickers.filterNot { it.imagePath == file.absolutePath }
-                                    if (filtered.size != config.stickers.size) {
-                                        onConfigChanged(config.copy(stickers = filtered))
+                                    scope.launch {
+                                        val updatedList = withContext(Dispatchers.IO) {
+                                            StickerStorage.deleteSavedSticker(file.absolutePath)
+                                            StickerStorage.listSavedStickers(context)
+                                        }
+                                        savedStickers = updatedList
+                                        val current = latestConfig
+                                        val filtered = current.stickers.filterNot { it.imagePath == file.absolutePath }
+                                        if (filtered.size != current.stickers.size) {
+                                            latestOnConfigChanged(current.copy(stickers = filtered))
+                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center
@@ -344,7 +378,14 @@ fun StickersTabContent(
                             }
                     ) {
                         Image(
-                            painter = rememberAsyncImagePainter(File(item.imagePath)),
+                            painter = rememberAsyncImagePainter(
+                                remember(item.imagePath, context) {
+                                    ImageRequest.Builder(context)
+                                        .data(File(item.imagePath))
+                                        .size(160)
+                                        .build()
+                                }
+                            ),
                             contentDescription = "Active sticker",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier

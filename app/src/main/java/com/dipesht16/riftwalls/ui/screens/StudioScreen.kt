@@ -227,10 +227,15 @@ fun StudioScreen(
     }
     var initialData by remember { mutableStateOf(wallpaperData) }
     var initialConfig by remember { mutableStateOf(wallpaperConfig) }
+    val savedConfig = remember(savedProjectRecord?.configJson) {
+        savedProjectRecord?.config
+    }
     val hasUnsavedChanges = savedProjectRecord?.let { saved ->
         wallpaperData.originalImagePath != saved.originalImagePath ||
             wallpaperData.foregroundImagePath != saved.foregroundImagePath ||
-            WallpaperProject.encodeConfig(wallpaperConfig) != saved.configJson
+            wallpaperData.inpaintedBackgroundPath != saved.inpaintedBackgroundPath ||
+            wallpaperData.depthMapPath != saved.depthMapPath ||
+            wallpaperConfig != savedConfig
     } ?: (wallpaperData != initialData || wallpaperConfig != initialConfig)
     val backdrop = rememberLayerBackdrop()
     val tabScrollState = rememberScrollState()
@@ -469,6 +474,8 @@ fun StudioScreen(
                     modifiedAtMillis = System.currentTimeMillis(),
                     originalImagePath = wallpaperData.originalImagePath,
                     foregroundImagePath = wallpaperData.foregroundImagePath,
+                    inpaintedBackgroundPath = wallpaperData.inpaintedBackgroundPath,
+                    depthMapPath = wallpaperData.depthMapPath,
                     configJson = WallpaperProject.encodeConfig(wallpaperConfig)
                 )
                 scope.launch {
@@ -549,6 +556,8 @@ fun StudioScreen(
                     modifiedAtMillis = System.currentTimeMillis(),
                     originalImagePath = wallpaperData.originalImagePath,
                     foregroundImagePath = wallpaperData.foregroundImagePath,
+                    inpaintedBackgroundPath = wallpaperData.inpaintedBackgroundPath,
+                    depthMapPath = wallpaperData.depthMapPath,
                     configJson = WallpaperProject.encodeConfig(wallpaperConfig)
                 )
                 repo.saveProject(updated)
@@ -1363,8 +1372,14 @@ fun StudioScreen(
                                     snackbarHostState.showSnackbar(resetDoneMsg)
                                 }
                             } else {
-                                FileManager.deleteImage(wallpaperData.originalImagePath)
-                                FileManager.deleteImage(wallpaperData.foregroundImagePath)
+                                val pathsToDelete = listOfNotNull(
+                                    wallpaperData.originalImagePath,
+                                    wallpaperData.sourceImagePath,
+                                    wallpaperData.foregroundImagePath,
+                                    wallpaperData.inpaintedBackgroundPath,
+                                    wallpaperData.depthMapPath
+                                ).distinct()
+                                pathsToDelete.forEach { FileManager.deleteImage(it) }
                                 onDataChanged(wallpaperData.clear())
                                 onConfigChanged(WallpaperConfig())
                                 isLoading = false
@@ -1433,15 +1448,19 @@ fun StudioScreen(
                     loadingText = "Applying wallpaper..."
                     val activeId = savedProjectId
                     if (activeId != null) {
-                        val prev = repo.getAllProjects().find { it.id == activeId } ?: savedProjectRecord
+                        val prev = repo.getProject(activeId) ?: savedProjectRecord
                         if (prev != null) {
                             val encodedConfig = WallpaperProject.encodeConfig(wallpaperConfig)
+                            val thumbMissing = withContext(Dispatchers.IO) {
+                                prev.thumbnailPath.isNullOrBlank() || !File(prev.thumbnailPath).exists()
+                            }
                             val needsUpdate =
                                 wallpaperData.originalImagePath != prev.originalImagePath ||
                                     wallpaperData.foregroundImagePath != prev.foregroundImagePath ||
+                                    wallpaperData.inpaintedBackgroundPath != prev.inpaintedBackgroundPath ||
+                                    wallpaperData.depthMapPath != prev.depthMapPath ||
                                     encodedConfig != prev.configJson ||
-                                    prev.thumbnailPath.isNullOrBlank() ||
-                                    !File(prev.thumbnailPath).exists()
+                                    thumbMissing
                             if (needsUpdate) {
                                 val thumbPath = withContext(Dispatchers.Default) {
                                     val bmp = renderProjectThumbnail(context, wallpaperData, wallpaperConfig)
@@ -1457,6 +1476,8 @@ fun StudioScreen(
                                     isActive = true,
                                     originalImagePath = wallpaperData.originalImagePath,
                                     foregroundImagePath = wallpaperData.foregroundImagePath,
+                                    inpaintedBackgroundPath = wallpaperData.inpaintedBackgroundPath,
+                                    depthMapPath = wallpaperData.depthMapPath,
                                     configJson = encodedConfig
                                 )
                                 repo.saveProject(updatedProject)
@@ -2680,87 +2701,6 @@ private fun DateAndStyleTabContent(
                 scrollable = false
             )
         }
-    }
-}
-
-@Composable
-private fun TransformTabContent(
-    config: WallpaperConfig,
-    isEnabled: Boolean,
-    onConfigChanged: (WallpaperConfig) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
-    ) {
-        DepthSliderRow(
-            label = stringResource(R.string.label_rotation),
-            valueText = "${config.rotation.roundToInt()}\u00B0",
-            value = config.rotation,
-            min = -180f,
-            max = 180f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(rotation = it)) },
-            onReset = { onConfigChanged(config.copy(rotation = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_stretch),
-            valueText = String.format("%.2f", config.stretch),
-            value = config.stretch,
-            min = 0.5f,
-            max = 2.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(stretch = it)) },
-            onReset = { onConfigChanged(config.copy(stretch = 1f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_h_skew),
-            valueText = String.format("%.2f", config.horizontalSkew),
-            value = config.horizontalSkew,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(horizontalSkew = it)) },
-            onReset = { onConfigChanged(config.copy(horizontalSkew = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_v_skew),
-            valueText = String.format("%.2f", config.verticalSkew),
-            value = config.verticalSkew,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(verticalSkew = it)) },
-            onReset = { onConfigChanged(config.copy(verticalSkew = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_bottom_skew),
-            valueText = String.format("%.2f", config.bottomSkewH),
-            value = config.bottomSkewH,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(bottomSkewH = it)) },
-            onReset = { onConfigChanged(config.copy(bottomSkewH = 0f)) }
-        )
-        Spacer(modifier = Modifier.height(20.dp))
-        DepthSliderRow(
-            label = stringResource(R.string.studio_transform_left_skew),
-            valueText = String.format("%.2f", config.leftSkew),
-            value = config.leftSkew,
-            min = -1.0f,
-            max = 1.0f,
-            isEnabled = isEnabled,
-            onValueChange = { onConfigChanged(config.copy(leftSkew = it)) },
-            onReset = { onConfigChanged(config.copy(leftSkew = 0f)) }
-        )
-        if (!isEnabled) UnlockControlsHint()
     }
 }
 

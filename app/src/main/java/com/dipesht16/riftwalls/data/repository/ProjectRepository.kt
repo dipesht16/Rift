@@ -19,27 +19,37 @@ import java.util.UUID
  */
 class ProjectRepository(private val context: Context) {
 
-    private val mutex = Mutex()
     private val json = WallpaperProject.projectJson
     private val storageFile: File
         get() = File(context.filesDir, "projects.json")
 
     private fun readProjectsLocked(): MutableList<WallpaperProject> {
+        cachedProjects?.let { return it.toMutableList() }
         val file = storageFile
-        if (!file.exists()) return mutableListOf()
-        return try {
-            val raw = file.readText()
-            if (raw.isBlank()) mutableListOf()
-            else json.decodeFromString<List<WallpaperProject>>(raw).toMutableList()
-        } catch (_: Exception) {
-            mutableListOf()
+        val loaded = if (!file.exists()) {
+            emptyList()
+        } else {
+            try {
+                val raw = file.readText()
+                if (raw.isBlank()) emptyList()
+                else json.decodeFromString<List<WallpaperProject>>(raw)
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
+        cachedProjects = loaded
+        return loaded.toMutableList()
     }
 
     private fun writeProjectsLocked(projects: List<WallpaperProject>) {
         val tmp = File(context.filesDir, "projects.json.tmp")
         tmp.writeText(json.encodeToString(projects))
-        tmp.renameTo(storageFile)
+        val target = storageFile
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        cachedProjects = projects.toList()
     }
 
     suspend fun getAllProjects(): List<WallpaperProject> = withContext(Dispatchers.IO) {
@@ -95,6 +105,8 @@ class ProjectRepository(private val context: Context) {
 
     companion object {
         const val ACTIVE_EXPLORE_PROJECT_ID = "active_explore_wallpaper"
+        private val mutex = Mutex()
+        private var cachedProjects: List<WallpaperProject>? = null
     }
 
     suspend fun saveImportedProject(

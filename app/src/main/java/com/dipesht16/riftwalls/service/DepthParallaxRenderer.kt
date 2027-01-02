@@ -57,6 +57,22 @@ class DepthParallaxRenderer {
         val h = destRect.height()
         if (w <= 1f || h <= 1f) return false
 
+        val effectiveDof = if (safeBlur != null && highQuality) dofStrength.coerceIn(0f, 1f) else 0f
+        val effectiveLight = if (highQuality) depthLightStrength.coerceIn(0f, 1f) else 0f
+        if (kotlin.math.abs(shiftXNorm) < 1e-4f &&
+            kotlin.math.abs(shiftYNorm) < 1e-4f &&
+            effectiveDof <= 0.005f &&
+            effectiveLight <= 0.005f
+        ) {
+            paint.shader = null
+            paint.colorFilter = colorFilter
+            paint.alpha = alpha.coerceIn(0, 255)
+            canvas.drawBitmap(bgBitmap, null, destRect, paint)
+            paint.colorFilter = null
+            paint.alpha = 255
+            return true
+        }
+
         return try {
             drawApi33(
                 canvas = canvas,
@@ -70,11 +86,13 @@ class DepthParallaxRenderer {
                 highQuality = highQuality,
                 colorFilter = colorFilter,
                 alpha = alpha,
-                dofStrength = if (safeBlur != null && highQuality) dofStrength.coerceIn(0f, 1f) else 0f,
-                depthLightStrength = if (highQuality) depthLightStrength.coerceIn(0f, 1f) else 0f
+                dofStrength = effectiveDof,
+                depthLightStrength = effectiveLight
             )
-        } catch (_: Throwable) {
-            shaderInitFailed = true
+        } catch (t: Throwable) {
+            if (t !is OutOfMemoryError) {
+                shaderInitFailed = true
+            }
             false
         }
     }

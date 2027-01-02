@@ -111,7 +111,7 @@ fun CropScreen(
     var baseImgHeightPx by remember { mutableFloatStateOf(1f) }
 
     LaunchedEffect(imagePath) {
-        withContext(Dispatchers.IO) {
+        val bmp = withContext(Dispatchers.IO) {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(imagePath, opts)
             var sample = 1
@@ -119,9 +119,26 @@ fun CropScreen(
                 sample *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = BitmapFactory.decodeFile(imagePath, decodeOpts)
-            withContext(Dispatchers.Main) {
-                sourceBitmap = bmp
+            BitmapFactory.decodeFile(imagePath, decodeOpts)
+        }
+        val prev = sourceBitmap
+        sourceBitmap = bmp
+        if (prev != null && prev !== bmp && !prev.isRecycled) {
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                { if (!prev.isRecycled) prev.recycle() },
+                500L
+            )
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            val bmp = sourceBitmap
+            sourceBitmap = null
+            if (bmp != null && !bmp.isRecycled) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    { if (!bmp.isRecycled) bmp.recycle() },
+                    500L
+                )
             }
         }
     }
@@ -314,7 +331,7 @@ fun CropScreen(
                     contentDescription = "Back",
                     backdrop = backdrop,
                     useOpticalLens = useOpticalLens,
-                    onClick = onCancel
+                    onClick = { if (!isCropping) onCancel() }
                 )
 
                 Text(
@@ -349,9 +366,10 @@ fun CropScreen(
                         onClick = {
                             isCropping = true
                             scope.launch {
-                                isCropping = true
+                                var cropped: Bitmap? = null
+                                var handedOff = false
                                 try {
-                                    val cropped = performBitmapCrop(
+                                    cropped = performBitmapCrop(
                                         source = bmp,
                                         baseW = baseImgWidthPx,
                                         baseH = baseImgHeightPx,
@@ -362,8 +380,12 @@ fun CropScreen(
                                         targetScreenW = screenW,
                                         targetScreenH = screenH
                                     )
+                                    handedOff = true
                                     onApplyCrop(cropped)
                                 } finally {
+                                    if (!handedOff && cropped != null && !cropped.isRecycled) {
+                                        cropped.recycle()
+                                    }
                                     isCropping = false
                                 }
                             }

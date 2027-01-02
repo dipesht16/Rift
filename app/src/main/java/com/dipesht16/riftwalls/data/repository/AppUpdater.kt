@@ -38,55 +38,108 @@ sealed class UpdateCheckResult {
 object AppUpdater {
     const val VERSION_JSON_URL =
         "https://raw.githubusercontent.com/dipesht16/Rift/main/version.json"
+    private const val PREFS_NAME = "rift_updater_cache"
+    private const val KEY_LAST_ETAG = "last_etag"
+    private const val KEY_CACHED_VERSION_JSON = "cached_version_json"
+    private const val KEY_LAST_CHECKED_MS = "last_checked_ms"
+    private const val AUTO_CHECK_COOLDOWN_MS = 6L * 60L * 60L * 1000L
 
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
     }
 
-    suspend fun checkForUpdate(context: Context): AppUpdateInfo? =
-        (checkForUpdateResult(context) as? UpdateCheckResult.Available)?.info
+    suspend fun checkForUpdate(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): AppUpdateInfo? =
+        (checkForUpdateResult(context, forceRefresh) as? UpdateCheckResult.Available)?.info
 
-    suspend fun checkForUpdateResult(context: Context): UpdateCheckResult = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdateResult(
+        context: Context,
+        forceRefresh: Boolean = false
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val currentVersionCode = getCurrentVersionCode(context)
-        val url = URL("$VERSION_JSON_URL?t=${System.currentTimeMillis()}")
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedJson = prefs.getString(KEY_CACHED_VERSION_JSON, null)
+        val lastCheckedMs = prefs.getLong(KEY_LAST_CHECKED_MS, 0L)
+        val now = System.currentTimeMillis()
+
+        if (!forceRefresh && !cachedJson.isNullOrBlank() && (now - lastCheckedMs) in 0 until AUTO_CHECK_COOLDOWN_MS) {
+            return@withContext runCatching {
+                evaluateUpdateInfo(json.decodeFromString<AppUpdateInfo>(cachedJson), currentVersionCode)
+            }.getOrDefault(UpdateCheckResult.Error)
+        }
+
+        val savedEtag = if (!forceRefresh && !cachedJson.isNullOrBlank()) {
+            prefs.getString(KEY_LAST_ETAG, null)
+        } else {
+            null
+        }
+        val url = URL(VERSION_JSON_URL)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 8000
             readTimeout = 8000
-            useCaches = false
+            if (!savedEtag.isNullOrBlank()) {
+                setRequestProperty("If-None-Match", savedEtag)
+            }
         }
         try {
-            if (conn.responseCode !in 200..299) return@withContext UpdateCheckResult.Error
-            val raw = conn.inputStream.bufferedReader().use { it.readText() }
-            val info = json.decodeFromString<AppUpdateInfo>(raw)
-            if (info.versionCode > currentVersionCode) {
-                val tag = if (info.versionName.startsWith("v", ignoreCase = true)) {
-                    info.versionName
-                } else {
-                    "v${info.versionName}"
+            when (conn.responseCode) {
+                HttpURLConnection.HTTP_NOT_MODIFIED -> {
+                    if (cachedJson.isNullOrBlank()) return@withContext UpdateCheckResult.Error
+                    prefs.edit().putLong(KEY_LAST_CHECKED_MS, now).apply()
+                    val info = json.decodeFromString<AppUpdateInfo>(cachedJson)
+                    evaluateUpdateInfo(info, currentVersionCode)
                 }
-                val hasInlineChangelog = info.changelog.isNotBlank() &&
-                    !info.changelog.equals("Release $tag", ignoreCase = true) &&
-                    !info.changelog.equals("Release ${info.versionName}", ignoreCase = true)
-                val resolved = if (hasInlineChangelog) {
-                    info
-                } else {
-                    val releaseNotes = fetchGithubReleaseNotes(info.versionName)
-                    if (!releaseNotes.isNullOrBlank()) {
-                        info.copy(changelog = releaseNotes)
+                in 200..299 -> {
+                    val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                    val etag = conn.getHeaderField("ETag")?.trim()
+                    val info = json.decodeFromString<AppUpdateInfo>(raw)
+                    val editor = prefs.edit()
+                        .putString(KEY_CACHED_VERSION_JSON, raw)
+                        .putLong(KEY_LAST_CHECKED_MS, now)
+                    if (!etag.isNullOrBlank()) {
+                        editor.putString(KEY_LAST_ETAG, etag)
                     } else {
-                        info
+                        editor.remove(KEY_LAST_ETAG)
                     }
+                    editor.apply()
+                    evaluateUpdateInfo(info, currentVersionCode)
                 }
-                UpdateCheckResult.Available(resolved)
-            } else {
-                UpdateCheckResult.UpToDate
+                else -> UpdateCheckResult.Error
             }
         } catch (_: Exception) {
             UpdateCheckResult.Error
         } finally {
             conn.disconnect()
+        }
+    }
+
+    private fun evaluateUpdateInfo(info: AppUpdateInfo, currentVersionCode: Int): UpdateCheckResult {
+        return if (info.versionCode > currentVersionCode) {
+            val tag = if (info.versionName.startsWith("v", ignoreCase = true)) {
+                info.versionName
+            } else {
+                "v${info.versionName}"
+            }
+            val hasInlineChangelog = info.changelog.isNotBlank() &&
+                !info.changelog.equals("Release $tag", ignoreCase = true) &&
+                !info.changelog.equals("Release ${info.versionName}", ignoreCase = true)
+            val resolved = if (hasInlineChangelog) {
+                info
+            } else {
+                val releaseNotes = fetchGithubReleaseNotes(info.versionName)
+                if (!releaseNotes.isNullOrBlank()) {
+                    info.copy(changelog = releaseNotes)
+                } else {
+                    info
+                }
+            }
+            UpdateCheckResult.Available(resolved)
+        } else {
+            UpdateCheckResult.UpToDate
         }
     }
 
@@ -98,7 +151,6 @@ object AppUpdater {
             connectTimeout = 5000
             readTimeout = 5000
             setRequestProperty("Accept", "application/vnd.github+json")
-            useCaches = false
         }
         return try {
             if (conn.responseCode !in 200..299) return null

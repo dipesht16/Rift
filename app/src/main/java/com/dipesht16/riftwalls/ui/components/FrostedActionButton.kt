@@ -26,10 +26,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -37,65 +43,96 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dipesht16.riftwalls.ui.theme.AppColors
 import com.kyant.backdrop.Backdrop
 
 @Composable
 fun AuroraMeshBackground(modifier: Modifier = Modifier) {
-    val infiniteTransition = rememberInfiniteTransition(label = "auroraMesh")
-    val drift1 by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(14000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "drift1"
-    )
-    val drift2 by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(18000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "drift2"
-    )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val (drift1State, drift2State) = if (isResumed) {
+        val infiniteTransition = rememberInfiniteTransition(label = "auroraMesh")
+        val d1 = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(14000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "drift1"
+        )
+        val d2 = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(18000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "drift2"
+        )
+        d1 to d2
+    } else {
+        remember { mutableFloatStateOf(0.5f) } to remember { mutableFloatStateOf(0.5f) }
+    }
+
+    val isLight = AppColors.IsLight
+    val c1 = remember(AppColors.Aurora1, isLight) {
+        listOf(AppColors.Aurora1.copy(alpha = if (isLight) 0.34f else 0.28f), Color.Transparent)
+    }
+    val c2 = remember(AppColors.Aurora2, isLight) {
+        listOf(AppColors.Aurora2.copy(alpha = if (isLight) 0.28f else 0.22f), Color.Transparent)
+    }
+    val c3 = remember(AppColors.Aurora3, isLight) {
+        listOf(AppColors.Aurora3.copy(alpha = if (isLight) 0.24f else 0.16f), Color.Transparent)
+    }
+    val primaryBg = AppColors.PrimaryBg
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(AppColors.PrimaryBg)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        AppColors.Aurora1.copy(alpha = if (AppColors.IsLight) 0.34f else 0.28f),
-                        Color.Transparent
-                    ),
-                    center = Offset(180f + drift1 * 240f, 320f + drift2 * 220f),
-                    radius = 780f
+            .drawBehind {
+                val d1 = drift1State.value
+                val d2 = drift2State.value
+                drawRect(primaryBg)
+                drawRect(
+                    Brush.radialGradient(
+                        colors = c1,
+                        center = Offset(180f + d1 * 240f, 320f + d2 * 220f),
+                        radius = 780f
+                    )
                 )
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        AppColors.Aurora2.copy(alpha = if (AppColors.IsLight) 0.28f else 0.22f),
-                        Color.Transparent
-                    ),
-                    center = Offset(860f - drift2 * 260f, 1180f - drift1 * 200f),
-                    radius = 820f
+                drawRect(
+                    Brush.radialGradient(
+                        colors = c2,
+                        center = Offset(860f - d2 * 260f, 1180f - d1 * 200f),
+                        radius = 820f
+                    )
                 )
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        AppColors.Aurora3.copy(alpha = if (AppColors.IsLight) 0.24f else 0.16f),
-                        Color.Transparent
-                    ),
-                    center = Offset(420f + drift2 * 200f, 1680f - drift1 * 180f),
-                    radius = 720f
+                drawRect(
+                    Brush.radialGradient(
+                        colors = c3,
+                        center = Offset(420f + d2 * 200f, 1680f - d1 * 180f),
+                        radius = 720f
+                    )
                 )
-            )
+            }
     )
 }
 

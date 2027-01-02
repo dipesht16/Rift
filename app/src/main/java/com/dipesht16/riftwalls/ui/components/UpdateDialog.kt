@@ -48,7 +48,7 @@ fun AppUpdateDialog(
 ) {
     val abiLabel = remember(info) { AppUpdater.selectedAbiLabel(info) }
     var isExpanded by remember(info.versionCode) { mutableStateOf(false) }
-    var canExpand by remember(info.versionCode) { mutableStateOf(false) }
+    var canExpand by remember(info.versionCode, info.changelog) { mutableStateOf(false) }
 
     val defaultNotes = stringResource(R.string.update_default_notes)
     val notes = remember(info.changelog, defaultNotes) {

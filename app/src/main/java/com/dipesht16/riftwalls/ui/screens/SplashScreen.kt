@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -20,6 +21,7 @@ import com.airbnb.lottie.compose.LottieCompositionSpec
 import com.airbnb.lottie.compose.animateLottieCompositionAsState
 import com.airbnb.lottie.compose.rememberLottieComposition
 import com.dipesht16.riftwalls.R
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun DepthSplashOverlay(
@@ -35,8 +37,9 @@ fun DepthSplashOverlay(
     )
     val fadeOut = remember { Animatable(1f) }
 
-    LaunchedEffect(composition, progress) {
-        if (composition != null && progress >= 0.999f) {
+    LaunchedEffect(composition) {
+        if (composition != null) {
+            snapshotFlow { progress }.first { it >= 0.999f }
             fadeOut.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)

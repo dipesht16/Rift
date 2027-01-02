@@ -164,9 +164,14 @@ fun SettingsScreen(
     }
 
     LaunchedEffect(Unit) {
-        cacheSizeBytes = FileManager.getCacheSizeBytes(context)
-        val modelFile = DepthModelManager.getModelFile(context)
-        depthModelSizeBytes = if (DepthModelManager.isModelDownloaded(context)) modelFile.length() else 0L
+        val (cacheBytes, modelBytes) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val cache = FileManager.getCacheSizeBytes(context)
+            val modelFile = DepthModelManager.getModelFile(context)
+            val modelSize = if (modelFile.exists() && modelFile.length() > 0L) modelFile.length() else 0L
+            cache to modelSize
+        }
+        cacheSizeBytes = cacheBytes
+        depthModelSizeBytes = modelBytes
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -465,7 +470,7 @@ fun SettingsScreen(
                                             scope.launch {
                                                 val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                                     com.dipesht16.riftwalls.data.service.UpdateNotificationHelper.recordCheckedNow(context)
-                                                    com.dipesht16.riftwalls.data.repository.AppUpdater.checkForUpdateResult(context)
+                                                    com.dipesht16.riftwalls.data.repository.AppUpdater.checkForUpdateResult(context, forceRefresh = true)
                                                 }
                                                 isCheckingUpdate = false
                                                 when (result) {
@@ -1053,9 +1058,8 @@ private fun ThemeSegmentedRow(
             animationSpec = spring(dampingRatio = 0.72f, stiffness = 380f),
             label = "themePillWidth"
         )
-        val velocityStretch = kotlin.math.abs(pillTargetX - animatedPillX)
         val animatedStretch by animateFloatAsState(
-            targetValue = (velocityStretch / 220f).coerceIn(0f, 0.22f),
+            targetValue = if (isDraggingPill) 0.12f else 0f,
             animationSpec = spring(dampingRatio = 0.6f, stiffness = 420f),
             label = "themePillStretch"
         )
@@ -1064,6 +1068,22 @@ private fun ThemeSegmentedRow(
             animationSpec = spring(dampingRatio = 0.65f, stiffness = 400f),
             label = "themePillScale"
         )
+        val pillFillBrush = remember(AppColors.IsLight, AppColors.CardBg) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (AppColors.IsLight) 0.72f else 0.22f),
+                    AppColors.CardBg.copy(alpha = if (AppColors.IsLight) 0.55f else 0.42f)
+                )
+            )
+        }
+        val pillBorderBrush = remember(AppColors.IsLight) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (AppColors.IsLight) 0.90f else 0.45f),
+                    Color.White.copy(alpha = 0.10f)
+                )
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -1115,22 +1135,12 @@ private fun ThemeSegmentedRow(
                             scaleY = pillScale * (1f - animatedStretch * 0.5f)
                         }
                         .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (AppColors.IsLight) 0.72f else 0.22f),
-                                    AppColors.CardBg.copy(alpha = if (AppColors.IsLight) 0.55f else 0.42f)
-                                )
-                            ),
+                            pillFillBrush,
                             RoundedCornerShape(10.dp)
                         )
                         .border(
                             width = 1.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (AppColors.IsLight) 0.90f else 0.45f),
-                                    Color.White.copy(alpha = 0.10f)
-                                )
-                            ),
+                            brush = pillBorderBrush,
                             shape = RoundedCornerShape(10.dp)
                         )
                 )

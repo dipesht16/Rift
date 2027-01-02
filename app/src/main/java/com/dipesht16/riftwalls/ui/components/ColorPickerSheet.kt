@@ -287,8 +287,7 @@ fun StudioGradientControls(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf(0 to "Start" to startColor, 1 to "End" to endColor).forEach { (pair, stopArgb) ->
-                        val (idx, stopLabel) = pair
+                    listOf(0 to startColor, 1 to endColor).forEach { (idx, stopArgb) ->
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -417,7 +416,7 @@ fun StudioGradientControls(
                     }
                 }
                 DepthSliderRow(
-                    label = "Gradient Angle",
+                    label = "",
                     valueText = "${angle.roundToInt()}°",
                     value = angle,
                     min = 0f,
@@ -464,7 +463,11 @@ fun ColorPickerBottomSheet(
     val haptic = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val hasValidImage = remember(imagePath) { !imagePath.isNullOrBlank() && File(imagePath).exists() }
+    val hasValidImage by androidx.compose.runtime.produceState(initialValue = false, key1 = imagePath) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            !imagePath.isNullOrBlank() && File(imagePath).exists()
+        }
+    }
     var imageSwatches by remember(imagePath) { mutableStateOf<List<Int>>(emptyList()) }
     val recentColors = remember { RecentColorsStore.getRecentColors(context) }
 

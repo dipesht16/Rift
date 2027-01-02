@@ -50,18 +50,22 @@ object AutoDesignEngine {
                 val w = bgBmp.width
                 val h = bgBmp.height
                 val topRows = max(1, (h * 0.35f).roundToInt())
+                val bgPixels = IntArray(w * h)
+                bgBmp.getPixels(bgPixels, 0, w, 0, 0, w, h)
                 var lumaSum = 0.0
                 var count = 0
                 var bestSat = -1f
                 val hsv = FloatArray(3)
 
                 for (y in 0 until h) {
+                    val row = y * w
+                    val inTop = y < topRows
                     for (x in 0 until w) {
-                        val px = bgBmp.getPixel(x, y)
-                        val r = Color.red(px)
-                        val g = Color.green(px)
-                        val b = Color.blue(px)
-                        if (y < topRows) {
+                        val px = bgPixels[row + x]
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        if (inTop) {
                             lumaSum += 0.299 * r + 0.587 * g + 0.114 * b
                             count++
                         }
@@ -91,12 +95,15 @@ object AutoDesignEngine {
                 if (fgBmp != null) {
                     val fw = fgBmp.width
                     val fh = fgBmp.height
+                    val fgPixels = IntArray(fw * fh)
+                    fgBmp.getPixels(fgPixels, 0, fw, 0, 0, fw, fh)
                     var minY = fh
                     var xSum = 0L
                     var xCnt = 0L
                     for (y in 0 until fh) {
+                        val row = y * fw
                         for (x in 0 until fw) {
-                            val a = Color.alpha(fgBmp.getPixel(x, y))
+                            val a = (fgPixels[row + x] ushr 24) and 0xFF
                             if (a > 64) {
                                 if (y < minY) minY = y
                                 xSum += x

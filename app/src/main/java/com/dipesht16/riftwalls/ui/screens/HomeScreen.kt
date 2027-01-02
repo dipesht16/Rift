@@ -169,7 +169,10 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.Image
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import com.dipesht16.riftwalls.BuildConfig
 import androidx.compose.ui.res.stringResource
@@ -213,7 +216,11 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.abs
@@ -396,16 +403,24 @@ fun HomeScreen(
         downloadingPresetName = item.title
         scope.launch {
             try {
-                val (bgPath, fgPath) = RemoteCatalogRepository.getOrCachePreviewAssets(
-                    context = context,
-                    baseUrl = baseUrl,
-                    item = item
-                )
-                val depthAssets = RemoteCatalogRepository.getOrCacheDepthAssets(
-                    context = context,
-                    baseUrl = baseUrl,
-                    item = item
-                )
+                val (previewPair, depthAssets) = coroutineScope {
+                    val previewDeferred = async {
+                        RemoteCatalogRepository.getOrCachePreviewAssets(
+                            context = context,
+                            baseUrl = baseUrl,
+                            item = item
+                        )
+                    }
+                    val depthDeferred = async {
+                        RemoteCatalogRepository.getOrCacheDepthAssets(
+                            context = context,
+                            baseUrl = baseUrl,
+                            item = item
+                        )
+                    }
+                    previewDeferred.await() to depthDeferred.await()
+                }
+                val (bgPath, fgPath) = previewPair
                 downloadingPresetName = null
                 previewSheetState = Triple(
                     item,
@@ -897,11 +912,11 @@ fun HomeScreen(
                         ),
                         label = "navPillHopY"
                     )
-                    val rawStretch = if (hasMeasuredBounds) {
-                        val velRatio = (abs(pillTargetX - animatedPillX) / with(navDensity) { 120.dp.toPx() }).coerceIn(0f, 0.16f)
-                        (velRatio + if (isDraggingPill) 0.05f else 0f).coerceIn(0f, 0.16f)
-                    } else {
-                        0f
+                    val rawStretch = when {
+                        !hasMeasuredBounds -> 0f
+                        isDraggingPill -> 0.08f
+                        pillJump -> 0.12f
+                        else -> 0f
                     }
                     val animatedStretch by animateFloatAsState(
                         targetValue = rawStretch,
@@ -1262,13 +1277,15 @@ fun HomeScreen(
                                 projectMenuTarget = null
                                 scope.launch {
                                     repo.setActive(project.id)
-                                    project.config.saveToSharedPreferences(
-                                        context = context,
-                                        backgroundImagePath = project.originalImagePath,
-                                        foregroundImagePath = project.foregroundImagePath,
-                                        inpaintedImagePath = project.inpaintedBackgroundPath,
-                                        depthMapImagePath = project.depthMapPath
-                                    )
+                                    withContext(Dispatchers.IO) {
+                                        project.config.saveToSharedPreferences(
+                                            context = context,
+                                            backgroundImagePath = project.originalImagePath,
+                                            foregroundImagePath = project.foregroundImagePath,
+                                            inpaintedImagePath = project.inpaintedBackgroundPath,
+                                            depthMapImagePath = project.depthMapPath
+                                        )
+                                    }
                                     loadProjects()
                                     snackbarHostState.showSnackbar("\"${project.name}\" marked as active wallpaper")
                                 }
@@ -1439,13 +1456,6 @@ fun HomeScreen(
     previewSheetState?.let { (item, wpData, wpConfig) ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val isFavSheet = favoriteRemoteIds.contains(item.id)
-        var sheetFavPop by remember(item.id) { mutableStateOf(false) }
-        val sheetFavScale by animateFloatAsState(
-            targetValue = if (sheetFavPop) 1.22f else 1f,
-            animationSpec = spring(dampingRatio = 0.45f, stiffness = 500f),
-            finishedListener = { sheetFavPop = false },
-            label = "sheetFavScale"
-        )
 
         ModalBottomSheet(
             onDismissRequest = { previewSheetState = null },
@@ -2003,7 +2013,6 @@ private fun RemoteGridContent(
             val displayedItems = remember(items, visibleCount) {
                 items.take(visibleCount)
             }
-            val previewCache = remember { mutableStateMapOf<String, WallpaperData>() }
             LaunchedEffect(gridState, items.size) {
                 snapshotFlow {
                     gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -2025,11 +2034,7 @@ private fun RemoteGridContent(
                     RemoteWallpaperCard(
                         item = item,
                         baseUrl = baseUrl,
-                        cachedData = previewCache[item.id],
-                        onAssetsLoaded = { data -> previewCache[item.id] = data },
                         isFavorite = item.id in favoriteIds,
-                        isHighPerformance = isHighPerformance,
-                        isScrolling = gridState.isScrollInProgress,
                         onToggleFavorite = { onToggleFav(item.id) },
                         onClick = { onClickItem(item) }
                     )
@@ -2055,7 +2060,6 @@ private fun CollectionCoverflowCarousel(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
-    val previewCache = remember { mutableStateMapOf<String, WallpaperData>() }
     val virtualCount = remember(items.size) {
         if (items.size <= 1) items.size else items.size * 10_000
     }
@@ -2110,7 +2114,7 @@ private fun CollectionCoverflowCarousel(
             state = pagerState,
             contentPadding = PaddingValues(horizontal = 66.dp),
             pageSpacing = 12.dp,
-            beyondViewportPageCount = if (isHighPerformance) 2 else 1,
+            beyondViewportPageCount = 1,
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
@@ -2126,24 +2130,17 @@ private fun CollectionCoverflowCarousel(
             val isFocused = page == pagerState.currentPage
             val shape = RoundedCornerShape(26.dp)
 
-            val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
-
-            var previewData by remember(item.id, baseUrl) { mutableStateOf(previewCache[item.id]) }
-            LaunchedEffect(item.id, baseUrl) {
-                if (previewData != null) return@LaunchedEffect
-                val (bgPath, fgPath) = try {
-                    RemoteCatalogRepository.getOrCachePreviewAssets(context, baseUrl, item)
-                } catch (_: Exception) {
-                    return@LaunchedEffect
-                }
-                val data = WallpaperData(
-                    originalImagePath = bgPath,
-                    sourceImagePath = bgPath,
-                    foregroundImagePath = fgPath
-                )
-                previewData = data
-                previewCache[item.id] = data
+            val thumbUrl = remember(baseUrl, item.thumb) {
+                item.resolveUrl(baseUrl, item.thumb)
             }
+            val thumbRequest = remember(thumbUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(thumbUrl)
+                    .allowRgb565(true)
+                    .crossfade(true)
+                    .build()
+            }
+            val thumbPainter = rememberAsyncImagePainter(thumbRequest)
 
             Box(
                 modifier = Modifier
@@ -2177,21 +2174,31 @@ private fun CollectionCoverflowCarousel(
                             }
                         }
                 ) {
-                    val loaded = previewData
-                    if (loaded != null) {
-                        WallpaperPreview(
-                            data = loaded,
-                            config = wpConfig,
-                            showFrame = false,
-                            allowCompactGyro = isHighPerformance && isFocused,
-                            pauseGyro = pagerState.isScrollInProgress,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
+                    Image(
+                        painter = thumbPainter,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (thumbPainter.state is AsyncImagePainter.State.Loading) {
                         WallpaperSkeletonCard(
                             modifier = Modifier.fillMaxSize(),
                             shape = shape
                         )
+                    } else if (thumbPainter.state is AsyncImagePainter.State.Error) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(AppColors.SecondaryBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wallpaper,
+                                contentDescription = null,
+                                tint = AppColors.AccentGold.copy(alpha = 0.4f),
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
                     }
 
                     if (isFocused) {
@@ -2384,35 +2391,24 @@ private fun LiquidGlassHeartButton(
 private fun RemoteWallpaperCard(
     item: RemoteWallpaperItem,
     baseUrl: String,
-    cachedData: WallpaperData?,
-    onAssetsLoaded: (WallpaperData) -> Unit,
     isFavorite: Boolean,
-    isHighPerformance: Boolean = false,
-    isScrolling: Boolean = false,
     onToggleFavorite: () -> Unit,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val screenRatio = remember(context) { getRealScreenAspectRatio(context) }
     val shape = RoundedCornerShape(18.dp)
-    val wpConfig = remember(item.config) { item.config.toWallpaperConfig() }
-    var previewData by remember(item.id, baseUrl) { mutableStateOf(cachedData) }
-
-    LaunchedEffect(item.id, baseUrl) {
-        if (previewData != null) return@LaunchedEffect
-        val (bgPath, fgPath) = try {
-            RemoteCatalogRepository.getOrCachePreviewAssets(context, baseUrl, item)
-        } catch (_: Exception) {
-            return@LaunchedEffect
-        }
-        val data = WallpaperData(
-            originalImagePath = bgPath,
-            sourceImagePath = bgPath,
-            foregroundImagePath = fgPath
-        )
-        previewData = data
-        onAssetsLoaded(data)
+    val thumbUrl = remember(baseUrl, item.thumb) {
+        item.resolveUrl(baseUrl, item.thumb)
     }
+    val thumbRequest = remember(thumbUrl, context) {
+        ImageRequest.Builder(context)
+            .data(thumbUrl)
+            .allowRgb565(true)
+            .crossfade(true)
+            .build()
+    }
+    val thumbPainter = rememberAsyncImagePainter(thumbRequest)
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -2438,21 +2434,31 @@ private fun RemoteWallpaperCard(
                 onClick = onClick
             )
     ) {
-        val loaded = previewData
-        if (loaded != null) {
-            WallpaperPreview(
-                data = loaded,
-                config = wpConfig,
-                showFrame = false,
-                allowCompactGyro = isHighPerformance,
-                pauseGyro = isScrolling,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
+        Image(
+            painter = thumbPainter,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (thumbPainter.state is AsyncImagePainter.State.Loading) {
             WallpaperSkeletonCard(
                 modifier = Modifier.fillMaxSize(),
                 shape = shape
             )
+        } else if (thumbPainter.state is AsyncImagePainter.State.Error) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AppColors.SecondaryBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Wallpaper,
+                    contentDescription = null,
+                    tint = AppColors.AccentGold.copy(alpha = 0.4f),
+                    modifier = Modifier.size(32.dp)
+                )
+            }
         }
 
         LiquidGlassHeartButton(
